@@ -1,0 +1,7 @@
+{
+    "Name": "LogicGraph",
+    "Version": "1.0.0",
+    "CompatVersion": "1.0.0",
+    "Vendor": "Custom",
+    "Description": "Visual logic node graph editor tab for UNIGINE Editor built with QtNodes."
+}

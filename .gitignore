@@ -1,0 +1,31 @@
+# Build directories
+/build/
+/out/
+/cmake-build-*/
+
+# IDE / Editor files
+/.vs/
+/.vscode/
+/.idea/
+*.user
+*.suo
+*.sln
+*.vcxproj*
+*.filters
+*.log
+
+# Compiled artifacts
+*.dll
+*.pdb
+*.lib
+*.exp
+*.obj
+*.ilk
+*.exe
+*.so
+*.dylib
+*.a
+
+# OS files
+.DS_Store
+Thumbs.db

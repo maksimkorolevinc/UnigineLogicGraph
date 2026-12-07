@@ -1,0 +1,51 @@
+#include "NodeRegistry.h"
+
+#include "nodes/ConstantNodes.h"
+#include "nodes/LogicNodes.h"
+#include "nodes/MathNodes.h"
+#include "nodes/UnigineNodes.h"
+
+namespace LogicGraph
+{
+
+std::shared_ptr<QtNodes::NodeDelegateModelRegistry> createDefaultNodeRegistry()
+{
+	auto registry = std::make_shared<QtNodes::NodeDelegateModelRegistry>();
+
+	// Constants / Inputs
+	registry->registerModel<FloatConstantModel>(QStringLiteral("Inputs"));
+	registry->registerModel<IntConstantModel>(QStringLiteral("Inputs"));
+	registry->registerModel<BoolConstantModel>(QStringLiteral("Inputs"));
+	registry->registerModel<StringConstantModel>(QStringLiteral("Inputs"));
+	registry->registerModel<Vec3ConstantModel>(QStringLiteral("Inputs"));
+
+	// Math
+	registry->registerModel<AddNodeModel>(QStringLiteral("Math"));
+	registry->registerModel<SubtractNodeModel>(QStringLiteral("Math"));
+	registry->registerModel<MultiplyNodeModel>(QStringLiteral("Math"));
+	registry->registerModel<DivideNodeModel>(QStringLiteral("Math"));
+	registry->registerModel<ClampNodeModel>(QStringLiteral("Math"));
+	registry->registerModel<MakeVec3NodeModel>(QStringLiteral("Math"));
+	registry->registerModel<BreakVec3NodeModel>(QStringLiteral("Math"));
+
+	// Logic
+	registry->registerModel<CompareFloatNodeModel>(QStringLiteral("Logic"));
+	registry->registerModel<LogicAndNodeModel>(QStringLiteral("Logic"));
+	registry->registerModel<LogicOrNodeModel>(QStringLiteral("Logic"));
+	registry->registerModel<LogicNotNodeModel>(QStringLiteral("Logic"));
+	registry->registerModel<SelectFloatNodeModel>(QStringLiteral("Logic"));
+
+	// Debug / Outputs
+	registry->registerModel<DisplayFloatNodeModel>(QStringLiteral("Debug"));
+	registry->registerModel<DisplayBoolNodeModel>(QStringLiteral("Debug"));
+	registry->registerModel<DisplayVec3NodeModel>(QStringLiteral("Debug"));
+	registry->registerModel<LogToConsoleNodeModel>(QStringLiteral("UNIGINE"));
+
+	// UNIGINE Editor Scene
+	registry->registerModel<SelectedNodeInfoModel>(QStringLiteral("UNIGINE"));
+	registry->registerModel<SetNodePositionModel>(QStringLiteral("UNIGINE"));
+
+	return registry;
+}
+
+} // namespace LogicGraph
