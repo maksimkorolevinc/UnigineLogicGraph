@@ -1,6 +1,7 @@
 #include "LogicGraphView.h"
 #include "NodePaletteWidget.h"
 
+#include <UnigineEngine.h>
 #include <UnigineFileSystem.h>
 #include <UnigineGUID.h>
 #include <UnigineLog.h>
@@ -9,9 +10,12 @@
 #include <editor/UnigineSelector.h>
 
 #include <QDataStream>
+#include <QDir>
+#include <QDirIterator>
 #include <QDragEnterEvent>
 #include <QDragMoveEvent>
 #include <QDropEvent>
+#include <QFile>
 #include <QFileInfo>
 #include <QMimeData>
 #include <QRegularExpression>
@@ -52,22 +56,101 @@ void appendUniqueValid(QStringList &out, QSet<QString> &seen, const QString &pat
 	}
 }
 
+QString resolveVirtualPathToDisk(const QString &virtualPath)
+{
+	QString vp = virtualPath.trimmed();
+	if (vp.isEmpty())
+		return {};
+
+	if (QFileInfo::exists(vp))
+		return QFileInfo(vp).absoluteFilePath();
+
+	// 1. Try FileSystem::getAbsolutePath
+	const Unigine::String absFs = Unigine::FileSystem::getAbsolutePath(vp.toUtf8().constData());
+	if (!absFs.empty())
+	{
+		const QString qAbs = QString::fromUtf8(absFs.get());
+		if (QFileInfo::exists(qAbs))
+			return QFileInfo(qAbs).absoluteFilePath();
+	}
+
+	// 2. Try joining with Engine::get()->getDataPath()
+	if (Unigine::Engine *engine = Unigine::Engine::get())
+	{
+		const QString dataPath = QString::fromUtf8(engine->getDataPath());
+		if (!dataPath.isEmpty())
+		{
+			QString rel = vp;
+			while (rel.startsWith(QLatin1Char('/')) || rel.startsWith(QLatin1Char('\\')))
+				rel.remove(0, 1);
+
+			const QString joined = QDir(dataPath).filePath(rel);
+			if (QFileInfo::exists(joined))
+				return QFileInfo(joined).absoluteFilePath();
+
+			if (rel.startsWith(QStringLiteral("data/"), Qt::CaseInsensitive) ||
+				rel.startsWith(QStringLiteral("data\\"), Qt::CaseInsensitive))
+			{
+				const QString joined2 = QDir(dataPath).filePath(rel.mid(5));
+				if (QFileInfo::exists(joined2))
+					return QFileInfo(joined2).absoluteFilePath();
+			}
+		}
+	}
+
+	return {};
+}
+
+QString findScriptByGuidInMetaFiles(const QString &hexGuid)
+{
+	if (hexGuid.size() != 40)
+		return {};
+
+	Unigine::Engine *engine = Unigine::Engine::get();
+	if (!engine)
+		return {};
+
+	const QString dataPath = QString::fromUtf8(engine->getDataPath());
+	if (dataPath.isEmpty() || !QDir(dataPath).exists())
+		return {};
+
+	const QByteArray needle = hexGuid.toLower().toUtf8();
+	QDirIterator it(
+		dataPath,
+		{QStringLiteral("*.cs.meta"), QStringLiteral("*.ugraph.meta")},
+		QDir::Files,
+		QDirIterator::Subdirectories);
+
+	while (it.hasNext())
+	{
+		const QString metaPath = it.next();
+		QFile f(metaPath);
+		if (!f.open(QIODevice::ReadOnly))
+			continue;
+		const QByteArray content = f.readAll().toLower();
+		if (content.contains(needle))
+		{
+			const QString assetPath = metaPath.left(metaPath.size() - 5); // strip ".meta"
+			if (QFileInfo::exists(assetPath))
+				return QFileInfo(assetPath).absoluteFilePath();
+		}
+	}
+
+	return {};
+}
+
 QString resolveGuidToAbsoluteFile(const Unigine::UGUID &guid)
 {
 	if (!guid.isValid())
 		return {};
 
-	// 1. Direct Asset GUID -> virtual asset path -> absolute path
+	// 1. Direct Asset GUID -> virtual asset path -> disk path
 	const Unigine::String assetVPath = UnigineEditor::AssetManager::getAssetPathFromGUID(guid);
 	if (!assetVPath.empty())
 	{
-		const Unigine::String absPath = Unigine::FileSystem::getAbsolutePath(assetVPath.get());
-		if (!absPath.empty())
-		{
-			const QString qAbs = QString::fromUtf8(absPath.get());
-			if (QFileInfo::exists(qAbs))
-				return QFileInfo(qAbs).absoluteFilePath();
-		}
+		const QString resolved = resolveVirtualPathToDisk(QString::fromUtf8(assetVPath.get()));
+		if (!resolved.isEmpty())
+			return resolved;
 	}
 
 	// 2. Direct FileSystem GUID lookup
@@ -84,8 +167,15 @@ QString resolveGuidToAbsoluteFile(const Unigine::UGUID &guid)
 		}
 	}
 
-	// 3. Runtime GUID lookup (e.g. FirstPersonController.cs produces a .prop runtime GUID!)
-	// Match against all .cs / .ugraph assets in AssetManager
+	const Unigine::String virtDirect = Unigine::FileSystem::getVirtualPath(guid);
+	if (!virtDirect.empty())
+	{
+		const QString resolved = resolveVirtualPathToDisk(QString::fromUtf8(virtDirect.get()));
+		if (!resolved.isEmpty())
+			return resolved;
+	}
+
+	// 3. Runtime GUID lookup against AssetManager .cs / .ugraph assets
 	const Unigine::Vector<Unigine::String> allAssets = UnigineEditor::AssetManager::getAssetPaths();
 	for (const Unigine::String &vpath : allAssets)
 	{
@@ -98,9 +188,9 @@ QString resolveGuidToAbsoluteFile(const Unigine::UGUID &guid)
 
 		if (UnigineEditor::AssetManager::getAssetGUIDFromPath(vpath.get()) == guid)
 		{
-			const Unigine::String absPath = Unigine::FileSystem::getAbsolutePath(vpath.get());
-			if (!absPath.empty())
-				return QFileInfo(QString::fromUtf8(absPath.get())).absoluteFilePath();
+			const QString resolved = resolveVirtualPathToDisk(qv);
+			if (!resolved.isEmpty())
+				return resolved;
 		}
 
 		const Unigine::Vector<Unigine::UGUID> runtimes = UnigineEditor::AssetManager::getRuntimeGUIDs(vpath.get());
@@ -108,14 +198,16 @@ QString resolveGuidToAbsoluteFile(const Unigine::UGUID &guid)
 		{
 			if (rtGuid == guid)
 			{
-				const Unigine::String absPath = Unigine::FileSystem::getAbsolutePath(vpath.get());
-				if (!absPath.empty())
-					return QFileInfo(QString::fromUtf8(absPath.get())).absoluteFilePath();
+				const QString resolved = resolveVirtualPathToDisk(qv);
+				if (!resolved.isEmpty())
+					return resolved;
 			}
 		}
 	}
 
-	return {};
+	// 4. Direct .meta scan fallback inside Engine data_path
+	const QString hex = QString::fromUtf8(guid.makeString().get());
+	return findScriptByGuidInMetaFiles(hex);
 }
 
 } // namespace
@@ -161,6 +253,10 @@ QString LogicGraphView::resolveUnigineOrLocalPath(const QString &candidate)
 		const QString resolved = resolveGuidToAbsoluteFile(guid);
 		if (!resolved.isEmpty())
 			return resolved;
+
+		const QString fromMeta = findScriptByGuidInMetaFiles(maybeGuid);
+		if (!fromMeta.isEmpty())
+			return fromMeta;
 	}
 
 	// 4. Virtual UNIGINE asset path (only try if it looks like a valid relative path with .cs/.ugraph/.json)
@@ -168,13 +264,9 @@ QString LogicGraphView::resolveUnigineOrLocalPath(const QString &candidate)
 		s.endsWith(QStringLiteral(".ugraph"), Qt::CaseInsensitive) ||
 		s.endsWith(QStringLiteral(".json"), Qt::CaseInsensitive))
 	{
-		const Unigine::String absFromVirtual = Unigine::FileSystem::getAbsolutePath(s.toUtf8().constData());
-		if (!absFromVirtual.empty())
-		{
-			const QString qAbs = QString::fromUtf8(absFromVirtual.get());
-			if (QFileInfo::exists(qAbs))
-				return QFileInfo(qAbs).absoluteFilePath();
-		}
+		const QString resolved = resolveVirtualPathToDisk(s);
+		if (!resolved.isEmpty())
+			return resolved;
 	}
 
 	return {};
@@ -221,7 +313,16 @@ QStringList LogicGraphView::extractPathsFromMime(const QMimeData *mime)
 				ds >> item;
 				if (ds.status() != QDataStream::Ok || item.isEmpty())
 					break;
-				appendUniqueValid(result, seen, resolveUnigineOrLocalPath(item));
+				const QString resolved = resolveUnigineOrLocalPath(item);
+				if (resolved.isEmpty())
+				{
+					Unigine::Log::message("[LogicGraph] Decoded asset token '%s' but could not resolve to disk.\n",
+						item.toUtf8().constData());
+				}
+				else
+				{
+					appendUniqueValid(result, seen, resolved);
+				}
 			}
 		}
 
