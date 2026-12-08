@@ -142,7 +142,6 @@ target_include_directories(CustomLogicGraph_editorplugin PRIVATE
 target_compile_definitions(CustomLogicGraph_editorplugin PRIVATE
 	$<$<BOOL:${UNIGINE_DOUBLE}>:UNIGINE_DOUBLE;USE_DOUBLE>
 	NODE_EDITOR_STATIC
-	QT_NO_KEYWORDS
 )
 
 target_link_libraries(CustomLogicGraph_editorplugin PRIVATE
