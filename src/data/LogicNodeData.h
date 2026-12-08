@@ -8,6 +8,17 @@
 namespace LogicGraph
 {
 
+class ExecData final : public QtNodes::NodeData
+{
+public:
+	ExecData() = default;
+
+	QtNodes::NodeDataType type() const override
+	{
+		return QtNodes::NodeDataType{QStringLiteral("exec"), QStringLiteral("Exec")};
+	}
+};
+
 class FloatData final : public QtNodes::NodeData
 {
 public:
