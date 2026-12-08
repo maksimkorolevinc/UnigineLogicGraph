@@ -1,5 +1,6 @@
 #include "NodeRegistry.h"
 
+#include "nodes/CSharpScriptNode.h"
 #include "nodes/ConstantNodes.h"
 #include "nodes/LogicNodes.h"
 #include "nodes/MathNodes.h"
@@ -41,7 +42,8 @@ std::shared_ptr<QtNodes::NodeDelegateModelRegistry> createDefaultNodeRegistry()
 	registry->registerModel<DisplayVec3NodeModel>(QStringLiteral("Debug"));
 	registry->registerModel<LogToConsoleNodeModel>(QStringLiteral("UNIGINE"));
 
-	// UNIGINE Editor Scene
+	// UNIGINE Editor Scene & Scripting
+	registry->registerModel<CSharpScriptNodeModel>(QStringLiteral("UNIGINE"));
 	registry->registerModel<SelectedNodeInfoModel>(QStringLiteral("UNIGINE"));
 	registry->registerModel<SetNodePositionModel>(QStringLiteral("UNIGINE"));
 

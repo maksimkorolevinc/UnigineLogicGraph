@@ -2,16 +2,20 @@
 
 #include <QtNodes/DataFlowGraphModel>
 #include <QtNodes/DataFlowGraphicsScene>
-#include <QtNodes/GraphicsView>
 
 #include <QLabel>
+#include <QPointF>
 #include <QString>
+#include <QStringList>
 #include <QWidget>
 
 #include <memory>
 
 namespace LogicGraph
 {
+
+class LogicGraphView;
+class NodePaletteWidget;
 
 class LogicGraphWindow final : public QWidget
 {
@@ -28,18 +32,25 @@ public Q_SLOTS:
 	void onSaveGraphAs();
 	void onFitView();
 	void onSpawnDemoGraph();
+	void onAddCSharpScript();
 	void onExecuteActions();
+	void onSpawnNodeAtCenter(const QString &nodeType);
+	void onNodeTypeDropped(const QString &nodeType, const QPointF &scenePos);
+	void onCSharpFilesDropped(const QStringList &filePaths, const QPointF &scenePos);
+	void onGraphFileDropped(const QString &filePath);
 
 private:
 	bool saveToFile(const QString &filePath);
 	bool loadFromFile(const QString &filePath);
+	QString defaultGraphsDirectory() const;
 	void updateStatusBar();
 
 private:
 	std::shared_ptr<QtNodes::NodeDelegateModelRegistry> m_registry;
 	std::unique_ptr<QtNodes::DataFlowGraphModel> m_graphModel;
 	QtNodes::DataFlowGraphicsScene *m_scene = nullptr;
-	QtNodes::GraphicsView *m_view = nullptr;
+	NodePaletteWidget *m_palette = nullptr;
+	LogicGraphView *m_view = nullptr;
 	QLabel *m_statusLabel = nullptr;
 	QString m_currentFilePath;
 };

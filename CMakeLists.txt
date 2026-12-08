@@ -104,13 +104,19 @@ set(PLUGIN_SOURCES
 	src/LogicGraphPlugin.h
 	src/LogicGraphPlugin.cpp
 	src/LogicGraphPlugin.json
+	src/LogicGraphView.h
+	src/LogicGraphView.cpp
 	src/LogicGraphWindow.h
 	src/LogicGraphWindow.cpp
 	src/GraphStyles.h
 	src/GraphStyles.cpp
+	src/NodePaletteWidget.h
+	src/NodePaletteWidget.cpp
 	src/NodeRegistry.h
 	src/NodeRegistry.cpp
 	src/data/LogicNodeData.h
+	src/nodes/CSharpScriptNode.h
+	src/nodes/CSharpScriptNode.cpp
 	src/nodes/ConstantNodes.h
 	src/nodes/ConstantNodes.cpp
 	src/nodes/MathNodes.h

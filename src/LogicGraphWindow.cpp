@@ -1,11 +1,18 @@
 #include "LogicGraphWindow.h"
 #include "GraphStyles.h"
+#include "LogicGraphView.h"
+#include "NodePaletteWidget.h"
 #include "NodeRegistry.h"
+#include "nodes/CSharpScriptNode.h"
 #include "nodes/ConstantNodes.h"
 #include "nodes/MathNodes.h"
 #include "nodes/UnigineNodes.h"
 
+#include <UnigineFileSystem.h>
+#include <UnigineLog.h>
+
 #include <QtNodes/Definitions>
+#include <QtNodes/UndoCommands>
 
 #include <QAction>
 #include <QDir>
@@ -15,7 +22,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMessageBox>
-#include <QPointF>
+#include <QSplitter>
 #include <QToolBar>
 #include <QUndoStack>
 #include <QVBoxLayout>
@@ -33,12 +40,26 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	m_scene = new QtNodes::DataFlowGraphicsScene(*m_graphModel, this);
 	m_scene->setGroupingEnabled(true);
 
-	m_view = new QtNodes::GraphicsView(m_scene, this);
+	m_palette = new NodePaletteWidget(m_registry, this);
+	m_view = new LogicGraphView(m_scene, this);
 	m_view->setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
 	m_view->setScaleRange(0.2, 3.0);
 
+	auto *splitter = new QSplitter(Qt::Horizontal, this);
+	splitter->addWidget(m_palette);
+	splitter->addWidget(m_view);
+	splitter->setStretchFactor(0, 0);
+	splitter->setStretchFactor(1, 1);
+	splitter->setSizes({220, 900});
+
 	auto *toolbar = new QToolBar(this);
 	toolbar->setMovable(false);
+
+	QAction *paletteToggle = toolbar->addAction(QStringLiteral("Palette"));
+	paletteToggle->setCheckable(true);
+	paletteToggle->setChecked(true);
+	connect(paletteToggle, &QAction::toggled, m_palette, &QWidget::setVisible);
+	toolbar->addSeparator();
 
 	toolbar->addAction(QStringLiteral("New"), this, &LogicGraphWindow::onNewGraph);
 	toolbar->addAction(QStringLiteral("Open..."), this, &LogicGraphWindow::onOpenGraph);
@@ -54,6 +75,7 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 
 	toolbar->addAction(QStringLiteral("Fit View"), this, &LogicGraphWindow::onFitView);
 	toolbar->addAction(QStringLiteral("Demo Graph"), this, &LogicGraphWindow::onSpawnDemoGraph);
+	toolbar->addAction(QStringLiteral("Add C# Script..."), this, &LogicGraphWindow::onAddCSharpScript);
 	toolbar->addSeparator();
 	toolbar->addAction(QStringLiteral("Run UNIGINE Actions"), this, &LogicGraphWindow::onExecuteActions);
 
@@ -65,8 +87,13 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	layout->setContentsMargins(0, 0, 0, 0);
 	layout->setSpacing(0);
 	layout->addWidget(toolbar);
-	layout->addWidget(m_view, 1);
+	layout->addWidget(splitter, 1);
 	layout->addWidget(m_statusLabel);
+
+	connect(m_palette, &NodePaletteWidget::nodeDoubleClicked, this, &LogicGraphWindow::onSpawnNodeAtCenter);
+	connect(m_view, &LogicGraphView::nodeTypeDropped, this, &LogicGraphWindow::onNodeTypeDropped);
+	connect(m_view, &LogicGraphView::csharpFilesDropped, this, &LogicGraphWindow::onCSharpFilesDropped);
+	connect(m_view, &LogicGraphView::graphFileDropped, this, &LogicGraphWindow::onGraphFileDropped);
 
 	connect(m_graphModel.get(), &QtNodes::AbstractGraphModel::nodeCreated, this, [this](QtNodes::NodeId) {
 		updateStatusBar();
@@ -80,6 +107,30 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 
 LogicGraphWindow::~LogicGraphWindow() = default;
 
+QString LogicGraphWindow::defaultGraphsDirectory() const
+{
+	if (!m_currentFilePath.isEmpty())
+		return QFileInfo(m_currentFilePath).absolutePath();
+
+	const Unigine::String graphsAbs = Unigine::FileSystem::getAbsolutePath("logic_graphs");
+	if (!graphsAbs.empty())
+	{
+		const QString qDir = QString::fromUtf8(graphsAbs.get());
+		if (QDir(qDir).exists())
+			return qDir;
+	}
+
+	const Unigine::String dataRoot = Unigine::FileSystem::getAbsolutePath("");
+	if (!dataRoot.empty())
+	{
+		const QString qDir = QString::fromUtf8(dataRoot.get());
+		if (QDir(qDir).exists())
+			return qDir;
+	}
+
+	return QDir::currentPath();
+}
+
 void LogicGraphWindow::onNewGraph()
 {
 	m_scene->clearScene();
@@ -89,23 +140,16 @@ void LogicGraphWindow::onNewGraph()
 
 void LogicGraphWindow::onOpenGraph()
 {
-	const QString startDir = m_currentFilePath.isEmpty()
-		? QDir::currentPath()
-		: QFileInfo(m_currentFilePath).absolutePath();
-
 	const QString filePath = QFileDialog::getOpenFileName(
 		this,
 		QStringLiteral("Open Logic Graph"),
-		startDir,
+		defaultGraphsDirectory(),
 		QStringLiteral("UNIGINE Logic Graph (*.ugraph *.json);;All Files (*.*)"));
 
 	if (filePath.isEmpty())
 		return;
 
-	if (!loadFromFile(filePath))
-	{
-		QMessageBox::warning(this, QStringLiteral("Logic Graph"), QStringLiteral("Failed to load graph:\n%1").arg(filePath));
-	}
+	onGraphFileDropped(filePath);
 }
 
 void LogicGraphWindow::onSaveGraph()
@@ -125,7 +169,7 @@ void LogicGraphWindow::onSaveGraph()
 void LogicGraphWindow::onSaveGraphAs()
 {
 	const QString startDir = m_currentFilePath.isEmpty()
-		? QDir::currentPath()
+		? defaultGraphsDirectory()
 		: m_currentFilePath;
 
 	QString filePath = QFileDialog::getSaveFileName(
@@ -191,6 +235,23 @@ void LogicGraphWindow::onSpawnDemoGraph()
 	updateStatusBar();
 }
 
+void LogicGraphWindow::onAddCSharpScript()
+{
+	const QStringList files = QFileDialog::getOpenFileNames(
+		this,
+		QStringLiteral("Add C# Script Node(s)"),
+		defaultGraphsDirectory(),
+		QStringLiteral("C# Scripts (*.cs);;All Files (*.*)"));
+
+	if (files.isEmpty())
+		return;
+
+	const QPointF center = m_view
+		? m_view->mapToScene(m_view->viewport()->rect().center())
+		: QPointF(0.0, 0.0);
+	onCSharpFilesDropped(files, center);
+}
+
 void LogicGraphWindow::onExecuteActions()
 {
 	for (QtNodes::NodeId nodeId : m_graphModel->allNodeIds())
@@ -203,6 +264,58 @@ void LogicGraphWindow::onExecuteActions()
 		{
 			posNode->applyPosition();
 		}
+		else if (auto *csNode = m_graphModel->delegateModel<CSharpScriptNodeModel>(nodeId))
+		{
+			csNode->logScriptState();
+		}
+	}
+}
+
+void LogicGraphWindow::onSpawnNodeAtCenter(const QString &nodeType)
+{
+	const QPointF center = m_view
+		? m_view->mapToScene(m_view->viewport()->rect().center())
+		: QPointF(0.0, 0.0);
+	onNodeTypeDropped(nodeType, center);
+}
+
+void LogicGraphWindow::onNodeTypeDropped(const QString &nodeType, const QPointF &scenePos)
+{
+	if (nodeType.isEmpty() || !m_scene)
+		return;
+
+	m_scene->undoStack().push(new QtNodes::CreateCommand(m_scene, nodeType, scenePos));
+	updateStatusBar();
+}
+
+void LogicGraphWindow::onCSharpFilesDropped(const QStringList &filePaths, const QPointF &scenePos)
+{
+	if (filePaths.isEmpty() || !m_graphModel)
+		return;
+
+	QPointF pos = scenePos;
+	for (const QString &filePath : filePaths)
+	{
+		const QtNodes::NodeId nodeId = m_graphModel->addNode(CSharpScriptNodeModel::Name());
+		m_graphModel->setNodeData(nodeId, QtNodes::NodeRole::Position, pos);
+
+		if (auto *csNode = m_graphModel->delegateModel<CSharpScriptNodeModel>(nodeId))
+		{
+			csNode->setScriptPath(filePath);
+		}
+
+		Unigine::Log::message("[LogicGraph] Dropped C# script node: %s\n", filePath.toUtf8().constData());
+		pos += QPointF(40.0, 220.0);
+	}
+
+	updateStatusBar();
+}
+
+void LogicGraphWindow::onGraphFileDropped(const QString &filePath)
+{
+	if (!loadFromFile(filePath))
+	{
+		QMessageBox::warning(this, QStringLiteral("Logic Graph"), QStringLiteral("Failed to load graph:\n%1").arg(filePath));
 	}
 }
 
@@ -251,7 +364,7 @@ void LogicGraphWindow::updateStatusBar()
 		: QFileInfo(m_currentFilePath).fileName();
 
 	m_statusLabel->setText(
-		QStringLiteral("%1  |  Nodes: %2  |  RMB: Add node  |  Del: Delete  |  Ctrl+Z / Ctrl+Y: Undo / Redo")
+		QStringLiteral("%1  |  Nodes: %2  |  Drag nodes from Palette, RMB to add, or Drop .cs / .ugraph files onto canvas")
 			.arg(fileText)
 			.arg(count));
 }

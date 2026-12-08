@@ -1,0 +1,41 @@
+{
+    "connections": [
+        {
+            "inNodeId": 1,
+            "inPortIndex": 0,
+            "outNodeId": 0,
+            "outPortIndex": 0
+        },
+        {
+            "inNodeId": 2,
+            "inPortIndex": 0,
+            "outNodeId": 1,
+            "outPortIndex": 0
+        }
+    ],
+    "nodes": [
+        {
+            "id": 0,
+            "internal-data": {
+                "model-name": "Float Constant",
+                "value": 1.5
+            },
+            "position": { "x": -340.0, "y": -40.0 }
+        },
+        {
+            "id": 1,
+            "internal-data": {
+                "model-name": "C# Script",
+                "script_path": "Z:/UnigineProjects/PD_Shader/data/first_person_controller/components/FirstPersonController.cs"
+            },
+            "position": { "x": -80.0, "y": -100.0 }
+        },
+        {
+            "id": 2,
+            "internal-data": {
+                "model-name": "Log to UNIGINE Console"
+            },
+            "position": { "x": 280.0, "y": -60.0 }
+        }
+    ]
+}

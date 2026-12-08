@@ -46,11 +46,11 @@ Write-Host "Configuring CMake ($Config, UNIGINE_DOUBLE=$doubleFlag)..." -Foregro
 if ($useNinja) {
 	cmake -S $repoRoot -B $buildDir `
 		-G Ninja `
-		-DCMAKE_BUILD_TYPE=$Config `
-		-DCMAKE_CXX_COMPILER=cl.exe `
-		-DCMAKE_PREFIX_PATH="$QtDir" `
-		-DUNIGINE_SDK_DIR="$UnigineSdkDir" `
-		-DUNIGINE_DOUBLE=$doubleFlag
+		"-DCMAKE_BUILD_TYPE=$Config" `
+		"-DCMAKE_CXX_COMPILER=cl.exe" `
+		"-DCMAKE_PREFIX_PATH=$QtDir" `
+		"-DUNIGINE_SDK_DIR=$UnigineSdkDir" `
+		"-DUNIGINE_DOUBLE=$doubleFlag"
 	if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 	Write-Host "Building CustomLogicGraph_editorplugin ($Config)..." -ForegroundColor Cyan
@@ -59,9 +59,9 @@ if ($useNinja) {
 } else {
 	cmake -S $repoRoot -B $buildDir `
 		-A x64 `
-		-DCMAKE_PREFIX_PATH="$QtDir" `
-		-DUNIGINE_SDK_DIR="$UnigineSdkDir" `
-		-DUNIGINE_DOUBLE=$doubleFlag
+		"-DCMAKE_PREFIX_PATH=$QtDir" `
+		"-DUNIGINE_SDK_DIR=$UnigineSdkDir" `
+		"-DUNIGINE_DOUBLE=$doubleFlag"
 	if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 	Write-Host "Building CustomLogicGraph_editorplugin ($Config)..." -ForegroundColor Cyan

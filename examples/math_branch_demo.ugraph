@@ -1,0 +1,112 @@
+{
+    "connections": [
+        {
+            "inNodeId": 2,
+            "inPortIndex": 0,
+            "outNodeId": 0,
+            "outPortIndex": 0
+        },
+        {
+            "inNodeId": 2,
+            "inPortIndex": 1,
+            "outNodeId": 1,
+            "outPortIndex": 0
+        },
+        {
+            "inNodeId": 3,
+            "inPortIndex": 0,
+            "outNodeId": 0,
+            "outPortIndex": 0
+        },
+        {
+            "inNodeId": 3,
+            "inPortIndex": 1,
+            "outNodeId": 1,
+            "outPortIndex": 0
+        },
+        {
+            "inNodeId": 4,
+            "inPortIndex": 0,
+            "outNodeId": 3,
+            "outPortIndex": 0
+        },
+        {
+            "inNodeId": 4,
+            "inPortIndex": 1,
+            "outNodeId": 2,
+            "outPortIndex": 0
+        },
+        {
+            "inNodeId": 4,
+            "inPortIndex": 2,
+            "outNodeId": 1,
+            "outPortIndex": 0
+        },
+        {
+            "inNodeId": 5,
+            "inPortIndex": 0,
+            "outNodeId": 4,
+            "outPortIndex": 0
+        },
+        {
+            "inNodeId": 6,
+            "inPortIndex": 0,
+            "outNodeId": 3,
+            "outPortIndex": 0
+        }
+    ],
+    "nodes": [
+        {
+            "id": 0,
+            "internal-data": {
+                "model-name": "Float Constant",
+                "value": 12.5
+            },
+            "position": { "x": -420.0, "y": -120.0 }
+        },
+        {
+            "id": 1,
+            "internal-data": {
+                "model-name": "Float Constant",
+                "value": 5.0
+            },
+            "position": { "x": -420.0, "y": 40.0 }
+        },
+        {
+            "id": 2,
+            "internal-data": {
+                "model-name": "Add"
+            },
+            "position": { "x": -160.0, "y": -110.0 }
+        },
+        {
+            "id": 3,
+            "internal-data": {
+                "model-name": "Compare Float",
+                "op": 4
+            },
+            "position": { "x": -160.0, "y": 50.0 }
+        },
+        {
+            "id": 4,
+            "internal-data": {
+                "model-name": "Branch (Select Float)"
+            },
+            "position": { "x": 110.0, "y": -40.0 }
+        },
+        {
+            "id": 5,
+            "internal-data": {
+                "model-name": "Display Float"
+            },
+            "position": { "x": 360.0, "y": -50.0 }
+        },
+        {
+            "id": 6,
+            "internal-data": {
+                "model-name": "Display Bool"
+            },
+            "position": { "x": 360.0, "y": 80.0 }
+        }
+    ]
+}

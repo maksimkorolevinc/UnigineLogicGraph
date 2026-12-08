@@ -25,6 +25,16 @@ foreach ($dll in $dlls) {
 	Write-Host "Copied $($dll.Name) -> $destDir" -ForegroundColor Green
 }
 
+$examplesSrc = Join-Path $repoRoot "examples"
+if (Test-Path $examplesSrc) {
+	$graphsDest = Join-Path $ProjectDir "data\logic_graphs"
+	New-Item -ItemType Directory -Path $graphsDest -Force | Out-Null
+	Get-ChildItem $examplesSrc -Filter "*.ugraph" | ForEach-Object {
+		Copy-Item $_.FullName -Destination $graphsDest -Force
+		Write-Host "Copied sample graph $($_.Name) -> $graphsDest" -ForegroundColor Green
+	}
+}
+
 Write-Host ""
 Write-Host "Now launch UNIGINE Editor for '$ProjectDir'." -ForegroundColor Cyan
 Write-Host "The 'Logic Graph' tab will appear automatically (or via menu Windows -> Logic Graph)." -ForegroundColor Cyan
