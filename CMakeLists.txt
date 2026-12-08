@@ -121,6 +121,8 @@ set(PLUGIN_SOURCES
 	src/nodes/CSharpScriptNode.cpp
 	src/nodes/ConstantNodes.h
 	src/nodes/ConstantNodes.cpp
+	src/nodes/ExtendedNodes.h
+	src/nodes/ExtendedNodes.cpp
 	src/nodes/MathNodes.h
 	src/nodes/MathNodes.cpp
 	src/nodes/LogicNodes.h

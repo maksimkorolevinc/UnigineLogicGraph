@@ -6,6 +6,7 @@
 #include "csharp/CSharpToGraphConverter.h"
 #include "nodes/CSharpScriptNode.h"
 #include "nodes/ConstantNodes.h"
+#include "nodes/ExtendedNodes.h"
 #include "nodes/MathNodes.h"
 #include "nodes/UnigineNodes.h"
 
@@ -21,10 +22,13 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFrame>
+#include <QHBoxLayout>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMenu>
 #include <QMessageBox>
+#include <QPushButton>
 #include <QRegularExpression>
 #include <QSplitter>
 #include <QTimer>
@@ -32,13 +36,21 @@
 #include <QUndoStack>
 #include <QVBoxLayout>
 
+#include <algorithm>
+#include <cmath>
+#include <queue>
+#include <unordered_map>
+#include <vector>
+
 namespace LogicGraph
 {
 
 LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	: QWidget(parent)
 {
+	setObjectName(QStringLiteral("LogicGraphEditorWindow"));
 	applyUnigineDarkGraphStyle();
+	setStyleSheet(logicGraphWindowStylesheet());
 
 	m_registry = createDefaultNodeRegistry();
 	m_graphModel = std::make_unique<QtNodes::DataFlowGraphModel>(m_registry);
@@ -51,11 +63,12 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	m_view->setScaleRange(0.2, 3.0);
 
 	auto *splitter = new QSplitter(Qt::Horizontal, this);
+	splitter->setHandleWidth(2);
 	splitter->addWidget(m_palette);
 	splitter->addWidget(m_view);
 	splitter->setStretchFactor(0, 0);
 	splitter->setStretchFactor(1, 1);
-	splitter->setSizes({220, 900});
+	splitter->setSizes({240, 960});
 
 	auto *toolbar = new QToolBar(this);
 	toolbar->setMovable(false);
@@ -78,27 +91,67 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	toolbar->addAction(redoAction);
 	toolbar->addSeparator();
 
+	toolbar->addAction(QStringLiteral("Auto Layout"), this, &LogicGraphWindow::onAutoLayout);
 	toolbar->addAction(QStringLiteral("Fit View"), this, &LogicGraphWindow::onFitView);
 	toolbar->addAction(QStringLiteral("Demo Graph"), this, &LogicGraphWindow::onSpawnDemoGraph);
 	toolbar->addSeparator();
+
 	toolbar->addAction(QStringLiteral("C# -> Graph..."), this, &LogicGraphWindow::onImportCSharpAsGraph);
 	toolbar->addAction(QStringLiteral("Graph -> C#..."), this, &LogicGraphWindow::onExportGraphToCSharp);
 	toolbar->addAction(QStringLiteral("Add C# Node..."), this, &LogicGraphWindow::onAddCSharpScript);
 	toolbar->addSeparator();
-	toolbar->addAction(QStringLiteral("Run UNIGINE Actions"), this, &LogicGraphWindow::onExecuteActions);
 
-	m_statusLabel = new QLabel(this);
-	m_statusLabel->setContentsMargins(6, 2, 6, 2);
-	m_statusLabel->setStyleSheet(QStringLiteral("QLabel { color: #9ea6b4; font-size: 11px; }"));
+	toolbar->addAction(QStringLiteral("Run Actions"), this, &LogicGraphWindow::onExecuteActions);
+
+	// Styled bottom status bar with Zoom controls
+	auto *statusBar = new QFrame(this);
+	statusBar->setObjectName(QStringLiteral("LogicGraphStatusBar"));
+	auto *statusLayout = new QHBoxLayout(statusBar);
+	statusLayout->setContentsMargins(8, 3, 8, 3);
+	statusLayout->setSpacing(6);
+
+	m_statusLabel = new QLabel(statusBar);
+	m_statusLabel->setStyleSheet(QStringLiteral("QLabel { color: #9aa4b4; font-size: 11px; }"));
+
+	auto *zoomOutBtn = new QPushButton(QStringLiteral("-"), statusBar);
+	auto *zoomResetBtn = new QPushButton(QStringLiteral("100%"), statusBar);
+	auto *zoomInBtn = new QPushButton(QStringLiteral("+"), statusBar);
+	auto *zoomFitBtn = new QPushButton(QStringLiteral("Fit"), statusBar);
+
+	zoomOutBtn->setFixedSize(24, 20);
+	zoomResetBtn->setFixedHeight(20);
+	zoomInBtn->setFixedSize(24, 20);
+	zoomFitBtn->setFixedHeight(20);
+
+	m_zoomLabel = new QLabel(QStringLiteral("100%"), statusBar);
+	m_zoomLabel->setFixedWidth(44);
+	m_zoomLabel->setAlignment(Qt::AlignCenter);
+	m_zoomLabel->setStyleSheet(QStringLiteral("QLabel { color: #cdd5e2; font-size: 11px; font-weight: 600; }"));
+
+	connect(zoomOutBtn, &QPushButton::clicked, m_view, &QtNodes::GraphicsView::scaleDown);
+	connect(zoomInBtn, &QPushButton::clicked, m_view, &QtNodes::GraphicsView::scaleUp);
+	connect(zoomResetBtn, &QPushButton::clicked, this, [this]() {
+		if (m_view) m_view->setupScale(1.0);
+	});
+	connect(zoomFitBtn, &QPushButton::clicked, this, &LogicGraphWindow::onFitView);
+	connect(m_view, &QtNodes::GraphicsView::scaleChanged, this, &LogicGraphWindow::updateZoomLabel);
+
+	statusLayout->addWidget(m_statusLabel, 1);
+	statusLayout->addWidget(zoomOutBtn);
+	statusLayout->addWidget(m_zoomLabel);
+	statusLayout->addWidget(zoomInBtn);
+	statusLayout->addWidget(zoomResetBtn);
+	statusLayout->addWidget(zoomFitBtn);
 
 	auto *layout = new QVBoxLayout(this);
 	layout->setContentsMargins(0, 0, 0, 0);
 	layout->setSpacing(0);
 	layout->addWidget(toolbar);
 	layout->addWidget(splitter, 1);
-	layout->addWidget(m_statusLabel);
+	layout->addWidget(statusBar);
 
 	connect(m_palette, &NodePaletteWidget::nodeDoubleClicked, this, &LogicGraphWindow::onSpawnNodeAtCenter);
+	connect(m_palette, &NodePaletteWidget::scriptDoubleClicked, this, &LogicGraphWindow::onScriptDoubleClicked);
 	connect(m_view, &LogicGraphView::nodeTypeDropped, this, &LogicGraphWindow::onNodeTypeDropped);
 	connect(m_view, &LogicGraphView::csharpFilesDropped, this, &LogicGraphWindow::onCSharpFilesDropped);
 	connect(m_view, &LogicGraphView::graphFileDropped, this, &LogicGraphWindow::onGraphFileDropped);
@@ -111,6 +164,7 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	});
 
 	updateStatusBar();
+	updateZoomLabel(m_view->getScale());
 }
 
 LogicGraphWindow::~LogicGraphWindow() = default;
@@ -205,6 +259,89 @@ void LogicGraphWindow::onFitView()
 {
 	if (m_view)
 		m_view->zoomFitAll();
+}
+
+void LogicGraphWindow::onAutoLayout()
+{
+	if (!m_graphModel)
+		return;
+
+	const auto allIds = m_graphModel->allNodeIds();
+	if (allIds.empty())
+		return;
+
+	std::unordered_map<QtNodes::NodeId, int> inDegree;
+	std::unordered_map<QtNodes::NodeId, std::vector<QtNodes::NodeId>> adj;
+	for (QtNodes::NodeId id : allIds)
+		inDegree[id] = 0;
+
+	for (QtNodes::NodeId id : allIds)
+	{
+		const auto conns = m_graphModel->allConnectionIds(id);
+		for (const auto &cid : conns)
+		{
+			if (cid.outNodeId == id && inDegree.count(cid.inNodeId))
+			{
+				adj[id].push_back(cid.inNodeId);
+				inDegree[cid.inNodeId]++;
+			}
+		}
+	}
+
+	std::unordered_map<QtNodes::NodeId, int> layer;
+	std::queue<QtNodes::NodeId> q;
+	for (const auto &[id, deg] : inDegree)
+	{
+		if (deg == 0)
+		{
+			layer[id] = 0;
+			q.push(id);
+		}
+	}
+
+	while (!q.empty())
+	{
+		const QtNodes::NodeId u = q.front();
+		q.pop();
+		for (QtNodes::NodeId v : adj[u])
+		{
+			layer[v] = std::max(layer[v], layer[u] + 1);
+			if (--inDegree[v] == 0)
+				q.push(v);
+		}
+	}
+
+	for (QtNodes::NodeId id : allIds)
+	{
+		if (!layer.count(id))
+			layer[id] = 0;
+	}
+
+	std::unordered_map<int, std::vector<QtNodes::NodeId>> columns;
+	int maxLayer = 0;
+	for (const auto &[id, col] : layer)
+	{
+		columns[col].push_back(id);
+		maxLayer = std::max(maxLayer, col);
+	}
+
+	constexpr double kColSpacingX = 320.0;
+	constexpr double kRowSpacingY = 175.0;
+
+	for (int col = 0; col <= maxLayer; ++col)
+	{
+		auto &nodesInCol = columns[col];
+		std::sort(nodesInCol.begin(), nodesInCol.end());
+		const double totalH = static_cast<double>(nodesInCol.size()) * kRowSpacingY;
+		for (size_t row = 0; row < nodesInCol.size(); ++row)
+		{
+			const double x = static_cast<double>(col) * kColSpacingX;
+			const double y = static_cast<double>(row) * kRowSpacingY - totalH * 0.5;
+			m_graphModel->setNodeData(nodesInCol[row], QtNodes::NodeRole::Position, QPointF(x, y));
+		}
+	}
+
+	onFitView();
 }
 
 void LogicGraphWindow::onSpawnDemoGraph()
@@ -330,6 +467,9 @@ void LogicGraphWindow::onExportGraphToCSharp()
 	outFile.write(code.toUtf8());
 	outFile.close();
 
+	if (m_palette)
+		m_palette->refreshProjectScripts();
+
 	Unigine::Log::message("[LogicGraph] Exported C# component '%s' -> %s\n",
 		className.toUtf8().constData(), filePath.toUtf8().constData());
 	QMessageBox::information(this, QStringLiteral("Graph -> C#"),
@@ -341,17 +481,19 @@ void LogicGraphWindow::onExecuteActions()
 	for (QtNodes::NodeId nodeId : m_graphModel->allNodeIds())
 	{
 		if (auto *logNode = m_graphModel->delegateModel<LogToConsoleNodeModel>(nodeId))
-		{
 			logNode->executeLog();
-		}
 		else if (auto *posNode = m_graphModel->delegateModel<SetNodePositionModel>(nodeId))
-		{
 			posNode->applyPosition();
-		}
+		else if (auto *scaleNode = m_graphModel->delegateModel<SetNodeScaleModel>(nodeId))
+			scaleNode->applyScale();
+		else if (auto *enNode = m_graphModel->delegateModel<SetNodeEnabledModel>(nodeId))
+			enNode->applyEnabled();
+		else if (auto *rotNode = m_graphModel->delegateModel<RotateNodeModel>(nodeId))
+			rotNode->applyRotation();
+		else if (auto *findNode = m_graphModel->delegateModel<FindNodeByNameModel>(nodeId))
+			findNode->lookup();
 		else if (auto *csNode = m_graphModel->delegateModel<CSharpScriptNodeModel>(nodeId))
-		{
 			csNode->logScriptState();
-		}
 	}
 }
 
@@ -361,6 +503,14 @@ void LogicGraphWindow::onSpawnNodeAtCenter(const QString &nodeType)
 		? m_view->mapToScene(m_view->viewport()->rect().center())
 		: QPointF(0.0, 0.0);
 	onNodeTypeDropped(nodeType, center);
+}
+
+void LogicGraphWindow::onScriptDoubleClicked(const QString &scriptFilePath)
+{
+	const QPointF center = m_view
+		? m_view->mapToScene(m_view->viewport()->rect().center())
+		: QPointF(0.0, 0.0);
+	onCSharpFilesDropped({scriptFilePath}, center);
 }
 
 void LogicGraphWindow::onNodeTypeDropped(const QString &nodeType, const QPointF &scenePos)
@@ -379,8 +529,7 @@ void LogicGraphWindow::onCSharpFilesDropped(const QStringList &filePaths, const 
 
 	const QPoint menuGlobalPos = QCursor::pos();
 
-	// Defer popup menu until after QDrag::exec() / dropEvent() finishes cleanly
-	// (critical for internal Qt drags such as UNIGINE Asset Browser).
+	// Defer popup menu until after QDrag::exec() / dropEvent() finishes cleanly.
 	QTimer::singleShot(0, this, [this, filePaths, scenePos, menuGlobalPos]() {
 		if (!m_graphModel)
 			return;
@@ -499,9 +648,17 @@ void LogicGraphWindow::updateStatusBar()
 		: QFileInfo(m_currentFilePath).fileName();
 
 	m_statusLabel->setText(
-		QStringLiteral("%1  |  Nodes: %2  |  Drag nodes from Palette, RMB to add, or Drop .cs / .ugraph files onto canvas")
+		QStringLiteral("%1   |   Nodes: %2   |   RMB: Add node   |   Del: Delete   |   Drag from Palette / Project C# / Asset Browser")
 			.arg(fileText)
 			.arg(count));
+}
+
+void LogicGraphWindow::updateZoomLabel(double scale)
+{
+	if (!m_zoomLabel)
+		return;
+	const int pct = static_cast<int>(std::round(scale * 100.0));
+	m_zoomLabel->setText(QStringLiteral("%1%").arg(pct));
 }
 
 } // namespace LogicGraph

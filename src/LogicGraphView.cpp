@@ -104,16 +104,8 @@ QString resolveVirtualPathToDisk(const QString &virtualPath)
 	if (QFileInfo(vp).isFile())
 		return QFileInfo(vp).absoluteFilePath();
 
-	// 1. Try FileSystem::getAbsolutePath
-	const Unigine::String absFs = Unigine::FileSystem::getAbsolutePath(vp.toUtf8().constData());
-	if (!absFs.empty())
-	{
-		const QString qAbs = QString::fromUtf8(absFs.get());
-		if (QFileInfo(qAbs).isFile())
-			return QFileInfo(qAbs).absoluteFilePath();
-	}
-
-	// 2. Try joining with resolved Engine data directory
+	// 1. Try joining with resolved Engine data directory FIRST!
+	//    (FileSystem::getAbsolutePath on a .cs asset often resolves to its compiled .runtimes/.../*.prop file!)
 	const QString dataPath = getResolvedDataDir();
 	if (!dataPath.isEmpty())
 	{
@@ -139,6 +131,15 @@ QString resolveVirtualPathToDisk(const QString &virtualPath)
 				}
 			}
 		}
+	}
+
+	// 2. Fallback: FileSystem::getAbsolutePath (only if it returns a matching .cs/.ugraph/.json file, not .runtimes/*.prop)
+	const Unigine::String absFs = Unigine::FileSystem::getAbsolutePath(vp.toUtf8().constData());
+	if (!absFs.empty())
+	{
+		const QString qAbs = QString::fromUtf8(absFs.get());
+		if (QFileInfo(qAbs).isFile() && !qAbs.endsWith(QStringLiteral(".prop"), Qt::CaseInsensitive))
+			return QFileInfo(qAbs).absoluteFilePath();
 	}
 
 	return {};

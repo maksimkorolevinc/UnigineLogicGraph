@@ -22,11 +22,13 @@
 | Категория | Ноды |
 | :--- | :--- |
 | **Inputs** | `Float Constant`, `Int Constant`, `Bool Constant`, `String Constant`, `Vec3 Constant` |
-| **Math** | `Add`, `Subtract`, `Multiply`, `Divide`, `Clamp`, `Make Vec3`, `Break Vec3` |
+| **Math** | `Add`, `Subtract`, `Multiply`, `Divide`, `Clamp`, `Lerp (Float)`, `Remap Range`, `Math Function` (`Sin/Cos/Tan/Abs/Sqrt/Floor/Ceil/Round/Negate`), `Min / Max`, `Random Float` |
+| **Vector** | `Make Vec3`, `Break Vec3`, `Vec3 Add`, `Vec3 Subtract`, `Vec3 Scale`, `Vec3 Length & Normalize`, `Vec3 Distance`, `Vec3 Lerp` |
 | **Logic** | `Compare Float` (`==`, `!=`, `<`, `<=`, `>`, `>=`), `Logic AND`, `Logic OR`, `Logic NOT`, `Branch (Select Float)` |
+| **String** | `Float to String`, `Vec3 to String`, `String Concat` |
 | **Flow / C#** | `Event / Method`, `Branch (If)`, `Loop (For / While)`, `C# Statement / Call`, `Return`, `C# Variable` |
+| **UNIGINE** | `C# Script`, `Log to UNIGINE Console`, `Get Selected Node`, `Find Node by Name`, `Set Selected Node Position`, `Set Selected Node Scale`, `Rotate Selected Node`, `Set Selected Node Enabled` |
 | **Debug** | `Display Float`, `Display Bool`, `Display Vec3` |
-| **UNIGINE** | `C# Script`, `Log to UNIGINE Console`, `Get Selected Node`, `Set Selected Node Position` |
 
 ## Структура репозитория
 
