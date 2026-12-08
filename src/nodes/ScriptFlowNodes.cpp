@@ -90,7 +90,7 @@ void MethodEntryNodeModel::setSignature(const QString &methodName, const QString
 
 // ---- IfBranchNodeModel ----
 
-unsigned int IfBranchNodeModel::nPorts(QtNodes::PortType portType) const
+unsigned int IfBranchNodeModel::nPorts(QtNodes::PortType) const
 {
 	return 2; // In: [Exec, Cond(Bool)], Out: [True(Exec), False(Exec)]
 }

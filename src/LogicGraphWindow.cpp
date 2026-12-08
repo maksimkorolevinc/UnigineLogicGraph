@@ -25,6 +25,7 @@
 #include <QJsonObject>
 #include <QMenu>
 #include <QMessageBox>
+#include <QRegularExpression>
 #include <QSplitter>
 #include <QToolBar>
 #include <QUndoStack>
@@ -377,7 +378,7 @@ void LogicGraphWindow::onCSharpFilesDropped(const QStringList &filePaths, const 
 
 	QMenu menu(this);
 	QAction *convertReplace = menu.addAction(QStringLiteral("Convert C# to Logic Graph (Replace Canvas)"));
-	QAction *convertAppend = menu.addAction(QStringLiteral("Convert C# to Logic Graph (Add Here)"));
+	menu.addAction(QStringLiteral("Convert C# to Logic Graph (Add Here)"));
 	menu.addSeparator();
 	QAction *addSingleNode = menu.addAction(QStringLiteral("Add as Single C# Script Node"));
 
