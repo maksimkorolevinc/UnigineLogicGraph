@@ -48,12 +48,51 @@ void appendUniqueValid(QStringList &out, QSet<QString> &seen, const QString &pat
 {
 	if (path.isEmpty())
 		return;
-	const QString normalized = QFileInfo(path).absoluteFilePath();
-	if (!normalized.isEmpty() && QFileInfo::exists(normalized) && !seen.contains(normalized))
+	const QFileInfo fi(path);
+	if (!fi.exists() || !fi.isFile())
+		return;
+	const QString normalized = fi.absoluteFilePath();
+	if (!normalized.isEmpty() && !seen.contains(normalized))
 	{
 		seen.insert(normalized);
 		out.push_back(normalized);
 	}
+}
+
+QString getResolvedDataDir()
+{
+	Unigine::Engine *engine = Unigine::Engine::get();
+	if (!engine)
+		return {};
+
+	const QString rawData = QString::fromUtf8(engine->getDataPath());
+	const QString rawApp = QString::fromUtf8(engine->getAppPath());
+
+	if (!rawData.isEmpty())
+	{
+		QFileInfo fi(rawData);
+		if (fi.isAbsolute() && fi.isDir())
+			return fi.absoluteFilePath();
+
+		if (!rawApp.isEmpty())
+		{
+			const QString combined = QDir(rawApp).cleanPath(QDir(rawApp).filePath(rawData));
+			if (QDir(combined).exists())
+				return QFileInfo(combined).absoluteFilePath();
+		}
+
+		if (QDir(rawData).exists())
+			return QFileInfo(rawData).absoluteFilePath();
+	}
+
+	if (!rawApp.isEmpty())
+	{
+		const QString fallback = QDir(rawApp).cleanPath(QDir(rawApp).filePath(QStringLiteral("../data")));
+		if (QDir(fallback).exists())
+			return QFileInfo(fallback).absoluteFilePath();
+	}
+
+	return {};
 }
 
 QString resolveVirtualPathToDisk(const QString &virtualPath)
@@ -62,7 +101,7 @@ QString resolveVirtualPathToDisk(const QString &virtualPath)
 	if (vp.isEmpty())
 		return {};
 
-	if (QFileInfo::exists(vp))
+	if (QFileInfo(vp).isFile())
 		return QFileInfo(vp).absoluteFilePath();
 
 	// 1. Try FileSystem::getAbsolutePath
@@ -70,30 +109,34 @@ QString resolveVirtualPathToDisk(const QString &virtualPath)
 	if (!absFs.empty())
 	{
 		const QString qAbs = QString::fromUtf8(absFs.get());
-		if (QFileInfo::exists(qAbs))
+		if (QFileInfo(qAbs).isFile())
 			return QFileInfo(qAbs).absoluteFilePath();
 	}
 
-	// 2. Try joining with Engine::get()->getDataPath()
-	if (Unigine::Engine *engine = Unigine::Engine::get())
+	// 2. Try joining with resolved Engine data directory
+	const QString dataPath = getResolvedDataDir();
+	if (!dataPath.isEmpty())
 	{
-		const QString dataPath = QString::fromUtf8(engine->getDataPath());
-		if (!dataPath.isEmpty())
-		{
-			QString rel = vp;
-			while (rel.startsWith(QLatin1Char('/')) || rel.startsWith(QLatin1Char('\\')))
-				rel.remove(0, 1);
+		QString rel = vp;
+		while (rel.startsWith(QLatin1Char('/')) || rel.startsWith(QLatin1Char('\\')))
+			rel.remove(0, 1);
 
+		if (!rel.isEmpty())
+		{
 			const QString joined = QDir(dataPath).filePath(rel);
-			if (QFileInfo::exists(joined))
+			if (QFileInfo(joined).isFile())
 				return QFileInfo(joined).absoluteFilePath();
 
 			if (rel.startsWith(QStringLiteral("data/"), Qt::CaseInsensitive) ||
 				rel.startsWith(QStringLiteral("data\\"), Qt::CaseInsensitive))
 			{
-				const QString joined2 = QDir(dataPath).filePath(rel.mid(5));
-				if (QFileInfo::exists(joined2))
-					return QFileInfo(joined2).absoluteFilePath();
+				const QString sub = rel.mid(5);
+				if (!sub.isEmpty())
+				{
+					const QString joined2 = QDir(dataPath).filePath(sub);
+					if (QFileInfo(joined2).isFile())
+						return QFileInfo(joined2).absoluteFilePath();
+				}
 			}
 		}
 	}
@@ -106,11 +149,7 @@ QString findScriptByGuidInMetaFiles(const QString &hexGuid)
 	if (hexGuid.size() != 40)
 		return {};
 
-	Unigine::Engine *engine = Unigine::Engine::get();
-	if (!engine)
-		return {};
-
-	const QString dataPath = QString::fromUtf8(engine->getDataPath());
+	const QString dataPath = getResolvedDataDir();
 	if (dataPath.isEmpty() || !QDir(dataPath).exists())
 		return {};
 
@@ -131,7 +170,7 @@ QString findScriptByGuidInMetaFiles(const QString &hexGuid)
 		if (content.contains(needle))
 		{
 			const QString assetPath = metaPath.left(metaPath.size() - 5); // strip ".meta"
-			if (QFileInfo::exists(assetPath))
+			if (QFileInfo(assetPath).isFile())
 				return QFileInfo(assetPath).absoluteFilePath();
 		}
 	}
@@ -144,7 +183,7 @@ QString resolveGuidToAbsoluteFile(const Unigine::UGUID &guid)
 	if (!guid.isValid())
 		return {};
 
-	// 1. Direct Asset GUID -> virtual asset path -> disk path
+	// 1. Direct Asset GUID -> virtual asset path -> disk file
 	const Unigine::String assetVPath = UnigineEditor::AssetManager::getAssetPathFromGUID(guid);
 	if (!assetVPath.empty())
 	{
@@ -158,7 +197,7 @@ QString resolveGuidToAbsoluteFile(const Unigine::UGUID &guid)
 	if (!absDirect.empty())
 	{
 		const QString qAbs = QString::fromUtf8(absDirect.get());
-		if (QFileInfo::exists(qAbs) &&
+		if (QFileInfo(qAbs).isFile() &&
 			(qAbs.endsWith(QStringLiteral(".cs"), Qt::CaseInsensitive) ||
 				qAbs.endsWith(QStringLiteral(".ugraph"), Qt::CaseInsensitive) ||
 				qAbs.endsWith(QStringLiteral(".json"), Qt::CaseInsensitive)))
@@ -171,11 +210,22 @@ QString resolveGuidToAbsoluteFile(const Unigine::UGUID &guid)
 	if (!virtDirect.empty())
 	{
 		const QString resolved = resolveVirtualPathToDisk(QString::fromUtf8(virtDirect.get()));
-		if (!resolved.isEmpty())
+		if (!resolved.isEmpty() &&
+			(resolved.endsWith(QStringLiteral(".cs"), Qt::CaseInsensitive) ||
+				resolved.endsWith(QStringLiteral(".ugraph"), Qt::CaseInsensitive) ||
+				resolved.endsWith(QStringLiteral(".json"), Qt::CaseInsensitive)))
+		{
 			return resolved;
+		}
 	}
 
-	// 3. Runtime GUID lookup against AssetManager .cs / .ugraph assets
+	// 3. Direct .meta scan inside Engine data_path (fast & exact for .cs/.ugraph)
+	const QString hex = QString::fromUtf8(guid.makeString().get());
+	const QString fromMeta = findScriptByGuidInMetaFiles(hex);
+	if (!fromMeta.isEmpty())
+		return fromMeta;
+
+	// 4. Runtime GUID lookup against AssetManager .cs / .ugraph assets
 	const Unigine::Vector<Unigine::String> allAssets = UnigineEditor::AssetManager::getAssetPaths();
 	for (const Unigine::String &vpath : allAssets)
 	{
@@ -205,9 +255,7 @@ QString resolveGuidToAbsoluteFile(const Unigine::UGUID &guid)
 		}
 	}
 
-	// 4. Direct .meta scan fallback inside Engine data_path
-	const QString hex = QString::fromUtf8(guid.makeString().get());
-	return findScriptByGuidInMetaFiles(hex);
+	return {};
 }
 
 } // namespace
@@ -350,9 +398,21 @@ QStringList LogicGraphView::extractPathsFromMime(const QMimeData *mime)
 			scanText(QString::fromLatin1(raw));
 			if (raw.size() >= 4)
 			{
+				// UTF-16LE
 				scanText(QString::fromUtf16(
 					reinterpret_cast<const char16_t *>(raw.constData()),
 					static_cast<qsizetype>(raw.size() / 2)));
+
+				// UTF-16BE (used by QDataStream QString serialization!)
+				QString utf16be;
+				utf16be.reserve(raw.size() / 2);
+				for (int i = 0; i + 1 < raw.size(); i += 2)
+				{
+					const quint16 ch = (static_cast<quint16>(static_cast<unsigned char>(raw[i])) << 8) |
+						static_cast<quint16>(static_cast<unsigned char>(raw[i + 1]));
+					utf16be.append(QChar(ch));
+				}
+				scanText(utf16be);
 			}
 		}
 
@@ -573,6 +633,10 @@ void LogicGraphView::dropEvent(QDropEvent *event)
 	}
 
 	// Log MIME formats and payload sizes/hex prefix for diagnostics
+	Unigine::Log::message("[LogicGraph] Drop unresolved: dataDir='%s', extractedPaths=%d (%s)\n",
+		getResolvedDataDir().toUtf8().constData(),
+		static_cast<int>(paths.size()),
+		paths.join(QStringLiteral("; ")).toUtf8().constData());
 	for (const QString &fmt : mime->formats())
 	{
 		const QByteArray d = mime->data(fmt);

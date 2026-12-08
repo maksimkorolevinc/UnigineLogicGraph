@@ -27,6 +27,7 @@
 #include <QMessageBox>
 #include <QRegularExpression>
 #include <QSplitter>
+#include <QTimer>
 #include <QToolBar>
 #include <QUndoStack>
 #include <QVBoxLayout>
@@ -376,64 +377,73 @@ void LogicGraphWindow::onCSharpFilesDropped(const QStringList &filePaths, const 
 	if (filePaths.isEmpty() || !m_graphModel)
 		return;
 
-	QMenu menu(this);
-	QAction *convertReplace = menu.addAction(QStringLiteral("Convert C# to Logic Graph (Replace Canvas)"));
-	menu.addAction(QStringLiteral("Convert C# to Logic Graph (Add Here)"));
-	menu.addSeparator();
-	QAction *addSingleNode = menu.addAction(QStringLiteral("Add as Single C# Script Node"));
+	const QPoint menuGlobalPos = QCursor::pos();
 
-	QFont bold = convertReplace->font();
-	bold.setBold(true);
-	convertReplace->setFont(bold);
+	// Defer popup menu until after QDrag::exec() / dropEvent() finishes cleanly
+	// (critical for internal Qt drags such as UNIGINE Asset Browser).
+	QTimer::singleShot(0, this, [this, filePaths, scenePos, menuGlobalPos]() {
+		if (!m_graphModel)
+			return;
 
-	QAction *chosen = menu.exec(QCursor::pos());
-	if (!chosen)
-		return;
+		QMenu menu(this);
+		QAction *convertReplace = menu.addAction(QStringLiteral("Convert C# to Logic Graph (Replace Canvas)"));
+		menu.addAction(QStringLiteral("Convert C# to Logic Graph (Add Here)"));
+		menu.addSeparator();
+		QAction *addSingleNode = menu.addAction(QStringLiteral("Add as Single C# Script Node"));
 
-	if (chosen == addSingleNode)
-	{
-		QPointF pos = scenePos;
+		QFont bold = convertReplace->font();
+		bold.setBold(true);
+		convertReplace->setFont(bold);
+
+		QAction *chosen = menu.exec(menuGlobalPos);
+		if (!chosen)
+			return;
+
+		if (chosen == addSingleNode)
+		{
+			QPointF pos = scenePos;
+			for (const QString &filePath : filePaths)
+			{
+				const QtNodes::NodeId nodeId = m_graphModel->addNode(CSharpScriptNodeModel::Name());
+				m_graphModel->setNodeData(nodeId, QtNodes::NodeRole::Position, pos);
+				if (auto *csNode = m_graphModel->delegateModel<CSharpScriptNodeModel>(nodeId))
+					csNode->setScriptPath(filePath);
+				Unigine::Log::message("[LogicGraph] Dropped C# script node: %s\n", filePath.toUtf8().constData());
+				pos += QPointF(40.0, 220.0);
+			}
+			updateStatusBar();
+			return;
+		}
+
+		if (chosen == convertReplace)
+		{
+			m_scene->clearScene();
+			m_currentFilePath.clear();
+		}
+
+		QPointF origin = (chosen == convertReplace) ? QPointF(0.0, 0.0) : scenePos;
 		for (const QString &filePath : filePaths)
 		{
-			const QtNodes::NodeId nodeId = m_graphModel->addNode(CSharpScriptNodeModel::Name());
-			m_graphModel->setNodeData(nodeId, QtNodes::NodeRole::Position, pos);
-			if (auto *csNode = m_graphModel->delegateModel<CSharpScriptNodeModel>(nodeId))
-				csNode->setScriptPath(filePath);
-			Unigine::Log::message("[LogicGraph] Dropped C# script node: %s\n", filePath.toUtf8().constData());
-			pos += QPointF(40.0, 220.0);
+			const CSharpConversionResult res = importCSharpFileToGraph(filePath, *m_graphModel, origin);
+			if (!res.ok)
+			{
+				QMessageBox::warning(this, QStringLiteral("C# -> Logic Graph"), res.error);
+			}
+			else
+			{
+				Unigine::Log::message("[LogicGraph] Converted '%s' (%s) -> %d nodes, %d connections (%d methods).\n",
+					filePath.toUtf8().constData(),
+					res.className.toUtf8().constData(),
+					res.nodesCreated,
+					res.connectionsCreated,
+					res.methodsConverted);
+			}
+			origin += QPointF(0.0, 900.0);
 		}
+
+		onFitView();
 		updateStatusBar();
-		return;
-	}
-
-	if (chosen == convertReplace)
-	{
-		m_scene->clearScene();
-		m_currentFilePath.clear();
-	}
-
-	QPointF origin = (chosen == convertReplace) ? QPointF(0.0, 0.0) : scenePos;
-	for (const QString &filePath : filePaths)
-	{
-		const CSharpConversionResult res = importCSharpFileToGraph(filePath, *m_graphModel, origin);
-		if (!res.ok)
-		{
-			QMessageBox::warning(this, QStringLiteral("C# -> Logic Graph"), res.error);
-		}
-		else
-		{
-			Unigine::Log::message("[LogicGraph] Converted '%s' (%s) -> %d nodes, %d connections (%d methods).\n",
-				filePath.toUtf8().constData(),
-				res.className.toUtf8().constData(),
-				res.nodesCreated,
-				res.connectionsCreated,
-				res.methodsConverted);
-		}
-		origin += QPointF(0.0, 900.0);
-	}
-
-	onFitView();
-	updateStatusBar();
+	});
 }
 
 void LogicGraphWindow::onGraphFileDropped(const QString &filePath)
