@@ -210,34 +210,52 @@ QStringList LogicGraphView::extractPathsFromMime(const QMimeData *mime)
 		if (raw.isEmpty())
 			return;
 
-		// 2a. Scan UTF-8 and UTF-16LE representations for 40-char hex GUIDs and .cs/.ugraph paths
-		auto scanText = [&](const QString &text) {
-			static const QRegularExpression guidMatchRe(QStringLiteral("[0-9a-fA-F]{40}"));
-			auto itG = guidMatchRe.globalMatch(text);
-			while (itG.hasNext())
-			{
-				appendUniqueValid(result, seen, resolveUnigineOrLocalPath(itG.next().captured(0)));
-			}
-
-			static const QRegularExpression pathMatchRe(
-				QStringLiteral(R"(([A-Za-z0-9_./:\\ -]+\.(?:cs|ugraph|json)))"),
-				QRegularExpression::CaseInsensitiveOption);
-			auto itP = pathMatchRe.globalMatch(text);
-			while (itP.hasNext())
-			{
-				appendUniqueValid(result, seen, resolveUnigineOrLocalPath(itP.next().captured(1)));
-			}
-		};
-
-		scanText(QString::fromLatin1(raw));
-		if (raw.size() >= 4)
+		// 2a. UNIGINE Editor serializes asset/runtime GUIDs as sequential QStrings in Big-Endian QDataStream
+		//     e.g. [uint32 byteLen=0x00000050][40 x UTF-16BE chars "0267e4ad..."]
 		{
-			scanText(QString::fromUtf16(
-				reinterpret_cast<const char16_t *>(raw.constData()),
-				static_cast<qsizetype>(raw.size() / 2)));
+			QDataStream ds(raw);
+			ds.setByteOrder(QDataStream::BigEndian);
+			while (!ds.atEnd())
+			{
+				QString item;
+				ds >> item;
+				if (ds.status() != QDataStream::Ok || item.isEmpty())
+					break;
+				appendUniqueValid(result, seen, resolveUnigineOrLocalPath(item));
+			}
 		}
 
-		// 2b. Try QDataStream of QStringList / QList<QByteArray> / QString sequence
+		// 2b. Scan UTF-8 and UTF-16LE representations for 40-char hex GUIDs and .cs/.ugraph paths
+		if (result.isEmpty())
+		{
+			auto scanText = [&](const QString &text) {
+				static const QRegularExpression guidMatchRe(QStringLiteral("[0-9a-fA-F]{40}"));
+				auto itG = guidMatchRe.globalMatch(text);
+				while (itG.hasNext())
+				{
+					appendUniqueValid(result, seen, resolveUnigineOrLocalPath(itG.next().captured(0)));
+				}
+
+				static const QRegularExpression pathMatchRe(
+					QStringLiteral(R"(([A-Za-z0-9_./:\\ -]+\.(?:cs|ugraph|json)))"),
+					QRegularExpression::CaseInsensitiveOption);
+				auto itP = pathMatchRe.globalMatch(text);
+				while (itP.hasNext())
+				{
+					appendUniqueValid(result, seen, resolveUnigineOrLocalPath(itP.next().captured(1)));
+				}
+			};
+
+			scanText(QString::fromLatin1(raw));
+			if (raw.size() >= 4)
+			{
+				scanText(QString::fromUtf16(
+					reinterpret_cast<const char16_t *>(raw.constData()),
+					static_cast<qsizetype>(raw.size() / 2)));
+			}
+		}
+
+		// 2c. Try QDataStream of QStringList / QList<QByteArray>
 		if (result.isEmpty())
 		{
 			QDataStream ds(raw);
