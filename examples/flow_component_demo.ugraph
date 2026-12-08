@@ -1,0 +1,125 @@
+{
+    "connections": [
+        {
+            "inNodeId": 3,
+            "inPortIndex": 0,
+            "outNodeId": 2,
+            "outPortIndex": 0
+        },
+        {
+            "inNodeId": 5,
+            "inPortIndex": 0,
+            "outNodeId": 4,
+            "outPortIndex": 0
+        },
+        {
+            "inNodeId": 6,
+            "inPortIndex": 0,
+            "outNodeId": 5,
+            "outPortIndex": 0
+        },
+        {
+            "inNodeId": 6,
+            "inPortIndex": 1,
+            "outNodeId": 0,
+            "outPortIndex": 0
+        },
+        {
+            "inNodeId": 7,
+            "inPortIndex": 0,
+            "outNodeId": 6,
+            "outPortIndex": 0
+        },
+        {
+            "inNodeId": 8,
+            "inPortIndex": 0,
+            "outNodeId": 5,
+            "outPortIndex": 1
+        }
+    ],
+    "nodes": [
+        {
+            "id": 0,
+            "internal-data": {
+                "cs_type": "float",
+                "initial_value": "3.0f",
+                "model-name": "C# Variable",
+                "show_in_editor": true,
+                "var_name": "speed"
+            },
+            "position": { "x": -340.0, "y": -40.0 }
+        },
+        {
+            "id": 1,
+            "internal-data": {
+                "cs_type": "bool",
+                "initial_value": "true",
+                "model-name": "C# Variable",
+                "show_in_editor": true,
+                "var_name": "isActive"
+            },
+            "position": { "x": -340.0, "y": 90.0 }
+        },
+        {
+            "id": 2,
+            "internal-data": {
+                "method_name": "Init",
+                "model-name": "Event / Method",
+                "params": ""
+            },
+            "position": { "x": 0.0, "y": -140.0 }
+        },
+        {
+            "id": 3,
+            "internal-data": {
+                "code": "Log.Message(\"SampleMover initialized\\n\")",
+                "model-name": "C# Statement / Call",
+                "title": "Call: Log.Message"
+            },
+            "position": { "x": 320.0, "y": -140.0 }
+        },
+        {
+            "id": 4,
+            "internal-data": {
+                "method_name": "Update",
+                "model-name": "Event / Method",
+                "params": ""
+            },
+            "position": { "x": 0.0, "y": 40.0 }
+        },
+        {
+            "id": 5,
+            "internal-data": {
+                "condition": "isActive",
+                "model-name": "Branch (If)"
+            },
+            "position": { "x": 320.0, "y": 40.0 }
+        },
+        {
+            "id": 6,
+            "internal-data": {
+                "code": "float step = speed * Game.IFps",
+                "model-name": "C# Statement / Call",
+                "title": "Local: step"
+            },
+            "position": { "x": 640.0, "y": -10.0 }
+        },
+        {
+            "id": 7,
+            "internal-data": {
+                "code": "node.Translate(0.0f, step, 0.0f)",
+                "model-name": "C# Statement / Call",
+                "title": "Call: node.Translate"
+            },
+            "position": { "x": 960.0, "y": -10.0 }
+        },
+        {
+            "id": 8,
+            "internal-data": {
+                "expr": "",
+                "model-name": "Return"
+            },
+            "position": { "x": 640.0, "y": 160.0 }
+        }
+    ]
+}
