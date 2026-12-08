@@ -114,6 +114,8 @@ set(PLUGIN_SOURCES
 	src/NodePaletteWidget.cpp
 	src/NodeRegistry.h
 	src/NodeRegistry.cpp
+	src/csharp/CSharpToGraphConverter.h
+	src/csharp/CSharpToGraphConverter.cpp
 	src/data/LogicNodeData.h
 	src/nodes/CSharpScriptNode.h
 	src/nodes/CSharpScriptNode.cpp
@@ -123,6 +125,8 @@ set(PLUGIN_SOURCES
 	src/nodes/MathNodes.cpp
 	src/nodes/LogicNodes.h
 	src/nodes/LogicNodes.cpp
+	src/nodes/ScriptFlowNodes.h
+	src/nodes/ScriptFlowNodes.cpp
 	src/nodes/UnigineNodes.h
 	src/nodes/UnigineNodes.cpp
 )

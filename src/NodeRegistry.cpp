@@ -4,6 +4,7 @@
 #include "nodes/ConstantNodes.h"
 #include "nodes/LogicNodes.h"
 #include "nodes/MathNodes.h"
+#include "nodes/ScriptFlowNodes.h"
 #include "nodes/UnigineNodes.h"
 
 namespace LogicGraph
@@ -41,6 +42,14 @@ std::shared_ptr<QtNodes::NodeDelegateModelRegistry> createDefaultNodeRegistry()
 	registry->registerModel<DisplayBoolNodeModel>(QStringLiteral("Debug"));
 	registry->registerModel<DisplayVec3NodeModel>(QStringLiteral("Debug"));
 	registry->registerModel<LogToConsoleNodeModel>(QStringLiteral("UNIGINE"));
+
+	// Blueprint / C# Execution Flow
+	registry->registerModel<MethodEntryNodeModel>(QStringLiteral("Flow / C#"));
+	registry->registerModel<IfBranchNodeModel>(QStringLiteral("Flow / C#"));
+	registry->registerModel<LoopNodeModel>(QStringLiteral("Flow / C#"));
+	registry->registerModel<StatementNodeModel>(QStringLiteral("Flow / C#"));
+	registry->registerModel<ReturnNodeModel>(QStringLiteral("Flow / C#"));
+	registry->registerModel<ScriptVariableNodeModel>(QStringLiteral("Flow / C#"));
 
 	// UNIGINE Editor Scene & Scripting
 	registry->registerModel<CSharpScriptNodeModel>(QStringLiteral("UNIGINE"));

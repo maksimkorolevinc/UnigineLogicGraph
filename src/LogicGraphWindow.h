@@ -33,6 +33,8 @@ public Q_SLOTS:
 	void onFitView();
 	void onSpawnDemoGraph();
 	void onAddCSharpScript();
+	void onImportCSharpAsGraph();
+	void onExportGraphToCSharp();
 	void onExecuteActions();
 	void onSpawnNodeAtCenter(const QString &nodeType);
 	void onNodeTypeDropped(const QString &nodeType, const QPointF &scenePos);
