@@ -26,7 +26,19 @@ namespace LogicGraph
 namespace
 {
 
-const QString kUnigineAssetsMime = QStringLiteral("application/unigine.assets.list");
+const QString kUnigineAssetsPrefix = QStringLiteral("application/unigine.assets.");
+
+bool isSafeFilenameCandidate(const QString &s)
+{
+	if (s.isEmpty() || s.size() > 512)
+		return false;
+	for (QChar ch : s)
+	{
+		if (ch.unicode() < 32 || ch.unicode() == 127)
+			return false;
+	}
+	return true;
+}
 
 void appendUniqueValid(QStringList &out, QSet<QString> &seen, const QString &path)
 {
@@ -38,6 +50,72 @@ void appendUniqueValid(QStringList &out, QSet<QString> &seen, const QString &pat
 		seen.insert(normalized);
 		out.push_back(normalized);
 	}
+}
+
+QString resolveGuidToAbsoluteFile(const Unigine::UGUID &guid)
+{
+	if (!guid.isValid())
+		return {};
+
+	// 1. Direct Asset GUID -> virtual asset path -> absolute path
+	const Unigine::String assetVPath = UnigineEditor::AssetManager::getAssetPathFromGUID(guid);
+	if (!assetVPath.empty())
+	{
+		const Unigine::String absPath = Unigine::FileSystem::getAbsolutePath(assetVPath.get());
+		if (!absPath.empty())
+		{
+			const QString qAbs = QString::fromUtf8(absPath.get());
+			if (QFileInfo::exists(qAbs))
+				return QFileInfo(qAbs).absoluteFilePath();
+		}
+	}
+
+	// 2. Direct FileSystem GUID lookup
+	const Unigine::String absDirect = Unigine::FileSystem::getAbsolutePath(guid);
+	if (!absDirect.empty())
+	{
+		const QString qAbs = QString::fromUtf8(absDirect.get());
+		if (QFileInfo::exists(qAbs) &&
+			(qAbs.endsWith(QStringLiteral(".cs"), Qt::CaseInsensitive) ||
+				qAbs.endsWith(QStringLiteral(".ugraph"), Qt::CaseInsensitive) ||
+				qAbs.endsWith(QStringLiteral(".json"), Qt::CaseInsensitive)))
+		{
+			return QFileInfo(qAbs).absoluteFilePath();
+		}
+	}
+
+	// 3. Runtime GUID lookup (e.g. FirstPersonController.cs produces a .prop runtime GUID!)
+	// Match against all .cs / .ugraph assets in AssetManager
+	const Unigine::Vector<Unigine::String> allAssets = UnigineEditor::AssetManager::getAssetPaths();
+	for (const Unigine::String &vpath : allAssets)
+	{
+		const QString qv = QString::fromUtf8(vpath.get());
+		if (!qv.endsWith(QStringLiteral(".cs"), Qt::CaseInsensitive) &&
+			!qv.endsWith(QStringLiteral(".ugraph"), Qt::CaseInsensitive))
+		{
+			continue;
+		}
+
+		if (UnigineEditor::AssetManager::getAssetGUIDFromPath(vpath.get()) == guid)
+		{
+			const Unigine::String absPath = Unigine::FileSystem::getAbsolutePath(vpath.get());
+			if (!absPath.empty())
+				return QFileInfo(QString::fromUtf8(absPath.get())).absoluteFilePath();
+		}
+
+		const Unigine::Vector<Unigine::UGUID> runtimes = UnigineEditor::AssetManager::getRuntimeGUIDs(vpath.get());
+		for (const Unigine::UGUID &rtGuid : runtimes)
+		{
+			if (rtGuid == guid)
+			{
+				const Unigine::String absPath = Unigine::FileSystem::getAbsolutePath(vpath.get());
+				if (!absPath.empty())
+					return QFileInfo(QString::fromUtf8(absPath.get())).absoluteFilePath();
+			}
+		}
+	}
+
+	return {};
 }
 
 } // namespace
@@ -53,10 +131,9 @@ LogicGraphView::LogicGraphView(QtNodes::BasicGraphicsScene *scene, QWidget *pare
 QString LogicGraphView::resolveUnigineOrLocalPath(const QString &candidate)
 {
 	QString s = candidate.trimmed();
-	if (s.isEmpty())
+	if (!isSafeFilenameCandidate(s))
 		return {};
 
-	// Strip quotes if any
 	if (s.size() >= 2 && s.front() == QLatin1Char('"') && s.back() == QLatin1Char('"'))
 		s = s.mid(1, s.size() - 2);
 
@@ -81,37 +158,23 @@ QString LogicGraphView::resolveUnigineOrLocalPath(const QString &candidate)
 	if (hexGuidRe.match(maybeGuid).hasMatch())
 	{
 		const Unigine::UGUID guid(maybeGuid.toUtf8().constData());
-		if (guid.isValid())
-		{
-			const Unigine::String assetVPath = UnigineEditor::AssetManager::getAssetPathFromGUID(guid);
-			if (!assetVPath.empty())
-			{
-				const Unigine::String absPath = Unigine::FileSystem::getAbsolutePath(assetVPath.get());
-				if (!absPath.empty())
-				{
-					const QString qAbs = QString::fromUtf8(absPath.get());
-					if (QFileInfo::exists(qAbs))
-						return QFileInfo(qAbs).absoluteFilePath();
-				}
-			}
-
-			const Unigine::String absDirect = Unigine::FileSystem::getAbsolutePath(guid);
-			if (!absDirect.empty())
-			{
-				const QString qAbs = QString::fromUtf8(absDirect.get());
-				if (QFileInfo::exists(qAbs))
-					return QFileInfo(qAbs).absoluteFilePath();
-			}
-		}
+		const QString resolved = resolveGuidToAbsoluteFile(guid);
+		if (!resolved.isEmpty())
+			return resolved;
 	}
 
-	// 4. Virtual UNIGINE asset path (e.g. "first_person_controller/components/FirstPersonController.cs")
-	const Unigine::String absFromVirtual = Unigine::FileSystem::getAbsolutePath(s.toUtf8().constData());
-	if (!absFromVirtual.empty())
+	// 4. Virtual UNIGINE asset path (only try if it looks like a valid relative path with .cs/.ugraph/.json)
+	if (s.endsWith(QStringLiteral(".cs"), Qt::CaseInsensitive) ||
+		s.endsWith(QStringLiteral(".ugraph"), Qt::CaseInsensitive) ||
+		s.endsWith(QStringLiteral(".json"), Qt::CaseInsensitive))
 	{
-		const QString qAbs = QString::fromUtf8(absFromVirtual.get());
-		if (QFileInfo::exists(qAbs))
-			return QFileInfo(qAbs).absoluteFilePath();
+		const Unigine::String absFromVirtual = Unigine::FileSystem::getAbsolutePath(s.toUtf8().constData());
+		if (!absFromVirtual.empty())
+		{
+			const QString qAbs = QString::fromUtf8(absFromVirtual.get());
+			if (QFileInfo::exists(qAbs))
+				return QFileInfo(qAbs).absoluteFilePath();
+		}
 	}
 
 	return {};
@@ -136,12 +199,46 @@ QStringList LogicGraphView::extractPathsFromMime(const QMimeData *mime)
 		}
 	}
 
-	// 2. UNIGINE Editor Asset Browser drag format: "application/unigine.assets.list"
-	if (mime->hasFormat(kUnigineAssetsMime))
-	{
-		const QByteArray raw = mime->data(kUnigineAssetsMime);
+	// 2. Inspect ALL UNIGINE Asset Browser MIME formats:
+	//    application/unigine.assets.list
+	//    application/unigine.assets.list.assets
+	//    application/unigine.assets.list.runtimes
+	bool hasUnigineAssets = false;
+	const QStringList allFormats = mime->formats();
 
-		// 2a. Try QDataStream of QStringList / QString items
+	auto scanPayload = [&](const QByteArray &raw) {
+		if (raw.isEmpty())
+			return;
+
+		// 2a. Scan UTF-8 and UTF-16LE representations for 40-char hex GUIDs and .cs/.ugraph paths
+		auto scanText = [&](const QString &text) {
+			static const QRegularExpression guidMatchRe(QStringLiteral("[0-9a-fA-F]{40}"));
+			auto itG = guidMatchRe.globalMatch(text);
+			while (itG.hasNext())
+			{
+				appendUniqueValid(result, seen, resolveUnigineOrLocalPath(itG.next().captured(0)));
+			}
+
+			static const QRegularExpression pathMatchRe(
+				QStringLiteral(R"(([A-Za-z0-9_./:\\ -]+\.(?:cs|ugraph|json)))"),
+				QRegularExpression::CaseInsensitiveOption);
+			auto itP = pathMatchRe.globalMatch(text);
+			while (itP.hasNext())
+			{
+				appendUniqueValid(result, seen, resolveUnigineOrLocalPath(itP.next().captured(1)));
+			}
+		};
+
+		scanText(QString::fromLatin1(raw));
+		if (raw.size() >= 4)
+		{
+			scanText(QString::fromUtf16(
+				reinterpret_cast<const char16_t *>(raw.constData()),
+				static_cast<qsizetype>(raw.size() / 2)));
+		}
+
+		// 2b. Try QDataStream of QStringList / QList<QByteArray> / QString sequence
+		if (result.isEmpty())
 		{
 			QDataStream ds(raw);
 			QStringList list;
@@ -155,88 +252,80 @@ QStringList LogicGraphView::extractPathsFromMime(const QMimeData *mime)
 		if (result.isEmpty())
 		{
 			QDataStream ds(raw);
-			while (!ds.atEnd())
+			QList<QByteArray> baList;
+			ds >> baList;
+			if (ds.status() == QDataStream::Ok && !baList.isEmpty())
 			{
-				QString item;
-				ds >> item;
-				if (ds.status() != QDataStream::Ok || item.isEmpty())
-					break;
-				appendUniqueValid(result, seen, resolveUnigineOrLocalPath(item));
-			}
-		}
-
-		// 2b. Scan raw bytes as UTF-8 and UTF-16 for 40-char hex GUIDs or .cs/.ugraph paths
-		auto scanText = [&](const QString &text) {
-			static const QRegularExpression guidMatchRe(QStringLiteral("[0-9a-fA-F]{40}"));
-			auto itG = guidMatchRe.globalMatch(text);
-			while (itG.hasNext())
-			{
-				const QString hex = itG.next().captured(0);
-				appendUniqueValid(result, seen, resolveUnigineOrLocalPath(hex));
-			}
-
-			static const QRegularExpression pathMatchRe(QStringLiteral(R"(([A-Za-z0-9_./:\\ -]+\.(?:cs|ugraph|json)))"),
-				QRegularExpression::CaseInsensitiveOption);
-			auto itP = pathMatchRe.globalMatch(text);
-			while (itP.hasNext())
-			{
-				appendUniqueValid(result, seen, resolveUnigineOrLocalPath(itP.next().captured(1)));
-			}
-		};
-
-		if (result.isEmpty())
-		{
-			scanText(QString::fromUtf8(raw));
-			if (raw.size() >= 4)
-			{
-				scanText(QString::fromUtf16(
-					reinterpret_cast<const char16_t *>(raw.constData()),
-					static_cast<qsizetype>(raw.size() / 2)));
-			}
-		}
-
-		// 2c. Fallback: UNIGINE Asset Browser also puts raw binary 20-byte UGUIDs or keeps assets selected
-		if (result.isEmpty() && raw.size() >= 20 && (raw.size() % 20 == 0 || (raw.size() - 4) % 20 == 0))
-		{
-			const int startOffset = (raw.size() % 20 == 0) ? 0 : 4;
-			for (int off = startOffset; off + 20 <= raw.size(); off += 20)
-			{
-				unsigned char buf[20];
-				std::memcpy(buf, raw.constData() + off, 20);
-				const Unigine::UGUID guid(buf);
-				if (guid.isValid())
+				for (const QByteArray &ba : baList)
 				{
-					const Unigine::String assetVPath = UnigineEditor::AssetManager::getAssetPathFromGUID(guid);
-					if (!assetVPath.empty())
+					if (ba.size() == 20)
 					{
-						appendUniqueValid(result, seen, resolveUnigineOrLocalPath(QString::fromUtf8(assetVPath.get())));
+						unsigned char buf[20];
+						std::memcpy(buf, ba.constData(), 20);
+						appendUniqueValid(result, seen, resolveGuidToAbsoluteFile(Unigine::UGUID(buf)));
+					}
+					else
+					{
+						appendUniqueValid(result, seen, resolveUnigineOrLocalPath(QString::fromUtf8(ba)));
 					}
 				}
 			}
 		}
 
-		// 2d. Fallback: check current Asset Browser Selection (runtimes / properties)
-		if (result.isEmpty())
+		// 2c. Try raw binary 20-byte UGUID array (with optional 0/4/8-byte header)
+		if (result.isEmpty() && raw.size() >= 20)
 		{
-			auto resolveSelector = [&](const UnigineEditor::SelectorGUIDs *sel) {
-				if (!sel || sel->empty())
-					return;
-				for (const Unigine::UGUID &guid : sel->getGUIDs())
+			for (int headerSize : {0, 4, 8})
+			{
+				if (raw.size() >= headerSize + 20 && ((raw.size() - headerSize) % 20 == 0))
 				{
-					const Unigine::String vpath = UnigineEditor::AssetManager::getAssetPathFromGUID(guid);
-					if (!vpath.empty())
-						appendUniqueValid(result, seen, resolveUnigineOrLocalPath(QString::fromUtf8(vpath.get())));
-					const Unigine::String direct = Unigine::FileSystem::getAbsolutePath(guid);
-					if (!direct.empty())
-						appendUniqueValid(result, seen, resolveUnigineOrLocalPath(QString::fromUtf8(direct.get())));
+					for (int off = headerSize; off + 20 <= raw.size(); off += 20)
+					{
+						unsigned char buf[20];
+						std::memcpy(buf, raw.constData() + off, 20);
+						appendUniqueValid(result, seen, resolveGuidToAbsoluteFile(Unigine::UGUID(buf)));
+					}
+					if (!result.isEmpty())
+						break;
 				}
-			};
-			resolveSelector(UnigineEditor::Selection::getSelectorRuntimes());
-			resolveSelector(UnigineEditor::Selection::getSelectorProperties());
+			}
+		}
+	};
+
+	// Prefer .assets and .runtimes first (most specific), then .list
+	for (const QString &fmt : allFormats)
+	{
+		if (fmt.startsWith(kUnigineAssetsPrefix) || fmt == QStringLiteral("application/unigine.assets.list"))
+		{
+			hasUnigineAssets = true;
+			if (fmt.endsWith(QStringLiteral(".assets")) || fmt.endsWith(QStringLiteral(".runtimes")))
+				scanPayload(mime->data(fmt));
+		}
+	}
+	if (result.isEmpty() && hasUnigineAssets)
+	{
+		for (const QString &fmt : allFormats)
+		{
+			if (fmt == QStringLiteral("application/unigine.assets.list"))
+				scanPayload(mime->data(fmt));
 		}
 	}
 
-	// 3. Plain text fallback (e.g. paths copied/dragged as text)
+	// 2d. Selection fallback when dragging from Asset Browser
+	if (result.isEmpty() && hasUnigineAssets)
+	{
+		auto resolveSelector = [&](const UnigineEditor::SelectorGUIDs *sel) {
+			if (!sel || sel->empty())
+				return;
+			for (const Unigine::UGUID &guid : sel->getGUIDs())
+				appendUniqueValid(result, seen, resolveGuidToAbsoluteFile(guid));
+		};
+		resolveSelector(UnigineEditor::Selection::getSelectorRuntimes());
+		resolveSelector(UnigineEditor::Selection::getSelectorProperties());
+		resolveSelector(UnigineEditor::Selection::getSelectorMaterials());
+	}
+
+	// 3. Plain text fallback
 	if (result.isEmpty() && mime->hasText())
 	{
 		const QStringList lines = mime->text().split(QRegularExpression(QStringLiteral("[\r\n]+")), Qt::SkipEmptyParts);
@@ -255,8 +344,11 @@ bool LogicGraphView::canAcceptMime(const QMimeData *mime)
 	if (mime->hasFormat(QString::fromLatin1(kNodeTypeMimeFormat)))
 		return true;
 
-	if (mime->hasFormat(kUnigineAssetsMime))
-		return true;
+	for (const QString &fmt : mime->formats())
+	{
+		if (fmt.startsWith(kUnigineAssetsPrefix) || fmt == QStringLiteral("application/unigine.assets.list"))
+			return true;
+	}
 
 	if (mime->hasUrls())
 	{
@@ -361,10 +453,14 @@ void LogicGraphView::dropEvent(QDropEvent *event)
 		return;
 	}
 
-	// Log unrecognized drop MIME formats so debugging is trivial if UNIGINE adds a new asset format
-	const QString formats = mime->formats().join(QStringLiteral(", "));
-	Unigine::Log::message("[LogicGraph] Ignored drop (no .cs/.ugraph resolved). MIME formats: %s\n",
-		formats.toUtf8().constData());
+	// Log MIME formats and payload sizes/hex prefix for diagnostics
+	for (const QString &fmt : mime->formats())
+	{
+		const QByteArray d = mime->data(fmt);
+		const QByteArray preview = d.left(64).toHex(' ');
+		Unigine::Log::message("[LogicGraph] Drop debug format='%s' size=%d hex='%s'\n",
+			fmt.toUtf8().constData(), static_cast<int>(d.size()), preview.constData());
+	}
 
 	QtNodes::GraphicsView::dropEvent(event);
 }
