@@ -111,6 +111,10 @@ set(CORE_SOURCES
 	src/core/BlueprintGraph.cpp
 	src/core/BlueprintClipboard.h
 	src/core/BlueprintClipboard.cpp
+	src/core/BlueprintSearch.h
+	src/core/BlueprintSearch.cpp
+	src/core/GraphRefactor.h
+	src/core/GraphRefactor.cpp
 	src/codegen/ICodegenBackend.h
 	src/codegen/CSharpComponentBackend.h
 	src/codegen/CSharpComponentBackend.cpp
@@ -145,6 +149,8 @@ set(PLUGIN_SOURCES
 	src/editor/BlueprintGraphicsScene.cpp
 	src/editor/BlueprintPainters.h
 	src/editor/BlueprintPainters.cpp
+	src/editor/BlueprintSearchPanel.h
+	src/editor/BlueprintSearchPanel.cpp
 	src/editor/CommentBoxGraphicsItem.h
 	src/editor/CommentBoxGraphicsItem.cpp
 	src/editor/CompileOutputPanel.h

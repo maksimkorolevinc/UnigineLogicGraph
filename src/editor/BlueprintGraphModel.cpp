@@ -1874,6 +1874,32 @@ Core::PasteResult BlueprintGraphModel::pasteClipboardPayload(
 	return res;
 }
 
+Core::CollapseResult BlueprintGraphModel::collapseSelectionToFunction(
+	const std::vector<quint64> &selectedNodeIds,
+	const std::vector<quint64> &selectedCommentIds,
+	const QString &functionBaseName)
+{
+	ScopedUndoTransaction tx(this, QStringLiteral("Collapse to Function"));
+	const Core::CollapseResult res = Core::collapseSelectionToFunction(
+		m_doc,
+		m_activeGraphId,
+		selectedNodeIds,
+		selectedCommentIds,
+		functionBaseName,
+		m_types,
+		m_catalog);
+	if (!res.ok)
+		return res;
+
+	m_nodeSizes.clear();
+	m_validationStates.clear();
+	Q_EMIT modelReset();
+	reapplyActiveGraphDiagnostics();
+	Q_EMIT commentsChanged();
+	Q_EMIT graphsChanged();
+	return res;
+}
+
 void BlueprintGraphModel::clearDocument()
 {
 	loadDocument(Core::BlueprintDocument{});

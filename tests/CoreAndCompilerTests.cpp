@@ -1,7 +1,9 @@
 #include "codegen/CSharpComponentBackend.h"
 #include "core/BlueprintClipboard.h"
 #include "core/BlueprintGraph.h"
+#include "core/BlueprintSearch.h"
 #include "core/CoreNodes.h"
+#include "core/GraphRefactor.h"
 #include "core/NodeCatalog.h"
 #include "core/TypeSystem.h"
 
@@ -1221,6 +1223,207 @@ QString testPhase4ACollectionsCastAndIsValid()
 	return res.generatedCode;
 }
 
+QString testPhase4BSearchAndCollapse()
+{
+	const TypeRegistry types = TypeRegistry::createDefault();
+	NodeCatalog catalog;
+	registerCoreNodes(catalog);
+	LogicGraph::Codegen::CSharpComponentBackend backend;
+
+	// 1. Search & Find References across EventGraph + User Function
+	BlueprintDocument doc;
+	doc.className = QStringLiteral("Phase4BSearchAndRefactor");
+	doc.variables = {
+		{QStringLiteral("v_speed"), QStringLiteral("speed"), QStringLiteral("core.float"), 2.5, true, QString(), QString()},
+		{QStringLiteral("v_count"), QStringLiteral("count"), QStringLiteral("core.int"), 0, true, QString(), QString()}
+	};
+	doc.eventDispatchers = {
+		EventDispatcherDecl{QStringLiteral("ed_hit"), QStringLiteral("OnHit"), {}}
+	};
+
+	FunctionGraph helper;
+	helper.id = QStringLiteral("fn_helper");
+	helper.name = QStringLiteral("ApplyBoost");
+	helper.isEventGraph = false;
+	helper.isPure = false;
+	const quint64 fnEntry = helper.addNode(QStringLiteral("core.func.entry"), QPointF(-200.0, 0.0));
+	const quint64 fnSetSpd = helper.addNode(QStringLiteral("core.var.set"), QPointF(0.0, 0.0), {{QStringLiteral("variableId"), QStringLiteral("v_speed")}});
+	const quint64 fnCallDisp = helper.addNode(QStringLiteral("core.event.call_dispatcher"), QPointF(240.0, 0.0), {{QStringLiteral("dispatcherId"), QStringLiteral("ed_hit")}});
+	const quint64 fnRet = helper.addNode(QStringLiteral("core.func.return"), QPointF(480.0, 0.0));
+	helper.addWire(fnEntry, QStringLiteral("exec"), fnSetSpd, QStringLiteral("exec"));
+	helper.addWire(fnSetSpd, QStringLiteral("exec"), fnCallDisp, QStringLiteral("exec"));
+	helper.addWire(fnCallDisp, QStringLiteral("exec"), fnRet, QStringLiteral("exec"));
+	doc.graphs.push_back(std::move(helper));
+
+	FunctionGraph &eg = doc.eventGraph();
+	const quint64 nInit = eg.addNode(QStringLiteral("core.event.init"), QPointF(-420.0, 0.0));
+	const quint64 nBind = eg.addNode(QStringLiteral("core.event.bind_dispatcher"), QPointF(-160.0, 0.0), {{QStringLiteral("dispatcherId"), QStringLiteral("ed_hit")}});
+	const quint64 nCallHelper = eg.addNode(QStringLiteral("core.func.call"), QPointF(100.0, 0.0), {{QStringLiteral("graphId"), QStringLiteral("fn_helper")}});
+	const quint64 nGetSpd = eg.addNode(QStringLiteral("core.var.get"), QPointF(-120.0, 220.0), {{QStringLiteral("variableId"), QStringLiteral("v_speed")}});
+	const quint64 nMul = eg.addNode(QStringLiteral("core.math.mul_float"), QPointF(120.0, 180.0));
+	const quint64 nAdd = eg.addNode(QStringLiteral("core.math.add_float"), QPointF(340.0, 220.0));
+	const quint64 nLog = eg.addNode(QStringLiteral("unigine.debug.log_message"), QPointF(600.0, 180.0));
+	if (NodeInstance *logNode = eg.findNode(nLog))
+		logNode->pinDefaultValues.insert(QStringLiteral("message"), QStringLiteral("MagicPinMarker"));
+	if (NodeInstance *mulNode = eg.findNode(nMul))
+		mulNode->pinDefaultValues.insert(QStringLiteral("b"), 2.0);
+	eg.comments.push_back(CommentBox{eg.allocateId(), QStringLiteral("Movement Zone"), QPointF(-200.0, 120.0), QSizeF(420.0, 220.0), QStringLiteral("#47809D")});
+
+	eg.addWire(nInit, QStringLiteral("exec"), nBind, QStringLiteral("exec"));
+	eg.addWire(nBind, QStringLiteral("exec"), nCallHelper, QStringLiteral("exec"));
+	eg.addWire(nCallHelper, QStringLiteral("exec"), nLog, QStringLiteral("exec"));
+	eg.addWire(nGetSpd, QStringLiteral("value"), nMul, QStringLiteral("a"));
+	eg.addWire(nGetSpd, QStringLiteral("value"), nAdd, QStringLiteral("a"));
+	eg.addWire(nMul, QStringLiteral("result"), nAdd, QStringLiteral("b"));
+	eg.addWire(nAdd, QStringLiteral("result"), nLog, QStringLiteral("message"));
+
+	const auto markerMatches = searchBlueprint(doc, types, catalog, QStringLiteral("magicpinmarker"));
+	LG_CHECK(markerMatches.size() == 1);
+	LG_CHECK(markerMatches[0].targetKind == SearchTargetKind::Node);
+	LG_CHECK(markerMatches[0].targetId == nLog);
+	LG_CHECK(markerMatches[0].detail.contains(QStringLiteral("MagicPinMarker")));
+
+	const auto commentMatches = searchBlueprint(doc, types, catalog, QStringLiteral("movement zone"));
+	LG_CHECK(commentMatches.size() == 1);
+	LG_CHECK(commentMatches[0].targetKind == SearchTargetKind::Comment);
+	LG_CHECK(commentMatches[0].graphId == eg.id);
+
+	const auto varRefs = findVariableReferences(doc, types, catalog, QStringLiteral("v_speed"));
+	LG_CHECK(varRefs.size() == 2);
+	const bool hasVarRead = std::any_of(varRefs.begin(), varRefs.end(), [&](const SearchMatch &m) {
+		return m.graphId == eg.id && m.detail == QStringLiteral("Read (Get)");
+	});
+	const bool hasVarWrite = std::any_of(varRefs.begin(), varRefs.end(), [&](const SearchMatch &m) {
+		return m.graphId == QStringLiteral("fn_helper") && m.detail == QStringLiteral("Write (Set)");
+	});
+	LG_CHECK(hasVarRead && hasVarWrite);
+
+	const auto fnRefs = findFunctionReferences(doc, types, catalog, QStringLiteral("fn_helper"));
+	LG_CHECK(fnRefs.size() == 1 && fnRefs[0].targetId == nCallHelper);
+
+	const auto dispRefs = findEventDispatcherReferences(doc, types, catalog, QStringLiteral("ed_hit"));
+	LG_CHECK(dispRefs.size() == 2);
+
+	// 2. Collapse Pure cluster with fan-in deduplication (nGetSpd feeds both nMul and nAdd)
+	const CollapseResult pureCollapse = collapseSelectionToFunction(
+		doc,
+		eg.id,
+		{nMul, nAdd},
+		{},
+		QStringLiteral("ComputeBoosted"),
+		types,
+		catalog);
+	LG_CHECK(pureCollapse.ok);
+	LG_CHECK(pureCollapse.isPure);
+	LG_CHECK(pureCollapse.inputCount == 1);
+	LG_CHECK(pureCollapse.outputCount == 1);
+	LG_CHECK(pureCollapse.callNodeId != 0);
+	LG_CHECK(doc.eventGraph().findNode(nMul) == nullptr);
+	LG_CHECK(doc.eventGraph().findNode(nAdd) == nullptr);
+	LG_CHECK(doc.eventGraph().findNode(pureCollapse.callNodeId) != nullptr);
+
+	const CompileResult pureCompileRes = backend.compile(doc, types, catalog);
+	LG_CHECK(pureCompileRes.ok);
+
+	// 3. Negative guardrails: invalid collapses must fail and leave document untouched
+	const BlueprintDocument snapshotBefore = doc;
+	{
+		const CollapseResult entryErr = collapseSelectionToFunction(
+			doc, doc.eventGraph().id, {nInit, nLog}, {}, QStringLiteral("ShouldFail"), types, catalog);
+		LG_CHECK(!entryErr.ok);
+		LG_CHECK(doc == snapshotBefore);
+
+		BlueprintDocument branchDoc;
+		FunctionGraph &bg = branchDoc.eventGraph();
+		const quint64 bInit = bg.addNode(QStringLiteral("core.event.init"));
+		const quint64 bBranch = bg.addNode(QStringLiteral("core.flow.branch"));
+		const quint64 bLogA = bg.addNode(QStringLiteral("unigine.debug.log_message"));
+		const quint64 bLogB = bg.addNode(QStringLiteral("unigine.debug.log_message"));
+		bg.addWire(bInit, QStringLiteral("exec"), bBranch, QStringLiteral("exec"));
+		bg.addWire(bBranch, QStringLiteral("true"), bLogA, QStringLiteral("exec"));
+		bg.addWire(bBranch, QStringLiteral("false"), bLogB, QStringLiteral("exec"));
+		const BlueprintDocument branchBefore = branchDoc;
+		const CollapseResult divErr = collapseSelectionToFunction(
+			branchDoc, bg.id, {bBranch}, {}, QStringLiteral("BadBranch"), types, catalog);
+		LG_CHECK(!divErr.ok);
+		LG_CHECK(branchDoc == branchBefore);
+
+		BlueprintDocument multiPureDoc;
+		FunctionGraph &mg = multiPureDoc.eventGraph();
+		const quint64 mAdd = mg.addNode(QStringLiteral("core.math.add_int"));
+		const quint64 mSub = mg.addNode(QStringLiteral("core.math.sub_int"));
+		const quint64 mLog1 = mg.addNode(QStringLiteral("unigine.debug.log_message"));
+		const quint64 mLog2 = mg.addNode(QStringLiteral("unigine.debug.log_message"));
+		mg.addWire(mAdd, QStringLiteral("result"), mLog1, QStringLiteral("message"));
+		mg.addWire(mSub, QStringLiteral("result"), mLog2, QStringLiteral("message"));
+		const BlueprintDocument multiBefore = multiPureDoc;
+		const CollapseResult multiPureErr = collapseSelectionToFunction(
+			multiPureDoc, mg.id, {mAdd, mSub}, {}, QStringLiteral("TwoOuts"), types, catalog);
+		LG_CHECK(!multiPureErr.ok);
+		LG_CHECK(multiPureDoc == multiBefore);
+
+		BlueprintDocument breakDoc;
+		FunctionGraph &kg = breakDoc.eventGraph();
+		const quint64 kBrk = kg.addNode(QStringLiteral("core.flow.break_loop"));
+		const BlueprintDocument breakBefore = breakDoc;
+		const CollapseResult breakErr = collapseSelectionToFunction(
+			breakDoc, kg.id, {kBrk}, {}, QStringLiteral("BadBreak"), types, catalog);
+		LG_CHECK(!breakErr.ok);
+		LG_CHECK(breakDoc == breakBefore);
+	}
+
+	// 4. Collapse Impure cluster with exec in/out, data in/out, and enclosed comment box
+	BlueprintDocument impDoc;
+	impDoc.className = QStringLiteral("Phase4BImpureCollapseComponent");
+	impDoc.variables = {
+		{QStringLiteral("v_step"), QStringLiteral("stepAmount"), QStringLiteral("core.int"), 3, true, QString(), QString()},
+		{QStringLiteral("v_acc"), QStringLiteral("accumulator"), QStringLiteral("core.int"), 0, true, QString(), QString()}
+	};
+	FunctionGraph &ig = impDoc.eventGraph();
+	const quint64 iInit = ig.addNode(QStringLiteral("core.event.init"), QPointF(-420.0, 0.0));
+	const quint64 iGetStep = ig.addNode(QStringLiteral("core.var.get"), QPointF(-380.0, 180.0), {{QStringLiteral("variableId"), QStringLiteral("v_step")}});
+	const quint64 iAdd = ig.addNode(QStringLiteral("core.math.add_int"), QPointF(-80.0, 140.0));
+	if (NodeInstance *addN = ig.findNode(iAdd))
+		addN->pinDefaultValues.insert(QStringLiteral("b"), 10);
+	const quint64 iSetAcc = ig.addNode(QStringLiteral("core.var.set"), QPointF(160.0, 0.0), {{QStringLiteral("variableId"), QStringLiteral("v_acc")}});
+	const quint64 iLogInner = ig.addNode(QStringLiteral("unigine.debug.log_message"), QPointF(380.0, 0.0));
+	if (NodeInstance *logInner = ig.findNode(iLogInner))
+		logInner->pinDefaultValues.insert(QStringLiteral("message"), QStringLiteral("InsideCollapsedStep"));
+	const quint64 iAfterLog = ig.addNode(QStringLiteral("unigine.debug.log_message"), QPointF(720.0, 40.0));
+	ig.comments.push_back(CommentBox{ig.allocateId(), QStringLiteral("Step Cluster"), QPointF(-140.0, -40.0), QSizeF(660.0, 260.0), QStringLiteral("#47809D")});
+
+	ig.addWire(iInit, QStringLiteral("exec"), iSetAcc, QStringLiteral("exec"));
+	ig.addWire(iGetStep, QStringLiteral("value"), iAdd, QStringLiteral("a"));
+	ig.addWire(iAdd, QStringLiteral("result"), iSetAcc, QStringLiteral("value"));
+	ig.addWire(iSetAcc, QStringLiteral("exec"), iLogInner, QStringLiteral("exec"));
+	ig.addWire(iLogInner, QStringLiteral("exec"), iAfterLog, QStringLiteral("exec"));
+	ig.addWire(iAdd, QStringLiteral("result"), iAfterLog, QStringLiteral("message"));
+
+	const CollapseResult impCollapse = collapseSelectionToFunction(
+		impDoc,
+		ig.id,
+		{iAdd, iSetAcc, iLogInner},
+		{},
+		QStringLiteral("ApplyStep"),
+		types,
+		catalog);
+	LG_CHECK(impCollapse.ok);
+	LG_CHECK(!impCollapse.isPure);
+	LG_CHECK(impCollapse.inputCount == 1);
+	LG_CHECK(impCollapse.outputCount == 1);
+	LG_CHECK(impDoc.eventGraph().comments.empty());
+	const FunctionGraph *createdImpFn = impDoc.findGraph(impCollapse.newGraphId);
+	LG_CHECK(createdImpFn != nullptr && !createdImpFn->isPure);
+	LG_CHECK(createdImpFn->comments.size() == 1 && createdImpFn->comments[0].title == QStringLiteral("Step Cluster"));
+
+	const CompileResult impCompileRes = backend.compile(impDoc, types, catalog);
+	LG_CHECK(impCompileRes.ok);
+	LG_CHECK(impCompileRes.generatedCode.contains(QStringLiteral("private int ApplyStep(int stepAmount)")));
+	LG_CHECK(impCompileRes.generatedCode.contains(QStringLiteral("ApplyStep(stepAmount);")));
+
+	return impCompileRes.generatedCode;
+}
+
 } // namespace
 
 int main(int argc, char *argv[])
@@ -1233,6 +1436,7 @@ int main(int argc, char *argv[])
 	QString emitProjPath;
 	QString emitPhase3bPath;
 	QString emitPhase4aPath;
+	QString emitPhase4bPath;
 	for (int i = 1; i + 1 < argc; ++i)
 	{
 		const QString arg = QString::fromLocal8Bit(argv[i]);
@@ -1252,6 +1456,8 @@ int main(int argc, char *argv[])
 			emitPhase3bPath = QString::fromLocal8Bit(argv[i + 1]);
 		else if (arg == QStringLiteral("--emit-phase4a-cs"))
 			emitPhase4aPath = QString::fromLocal8Bit(argv[i + 1]);
+		else if (arg == QStringLiteral("--emit-phase4b-cs"))
+			emitPhase4bPath = QString::fromLocal8Bit(argv[i + 1]);
 	}
 
 	auto writeTextFile = [](const QString &path, const QString &text) -> bool {
@@ -1293,8 +1499,11 @@ int main(int argc, char *argv[])
 		const QString phase4aCs = testPhase4ACollectionsCastAndIsValid();
 		if (!emitPhase4aPath.isEmpty() && !writeTextFile(emitPhase4aPath, phase4aCs))
 			return 2;
+		const QString phase4bCs = testPhase4BSearchAndCollapse();
+		if (!emitPhase4bPath.isEmpty() && !writeTextFile(emitPhase4bPath, phase4bCs))
+			return 2;
 
-		int passed = 11;
+		int passed = 12;
 		if (!catalogPath.isEmpty())
 		{
 			const QString apiCs = testApiCatalogLoadAndCompile(catalogPath);

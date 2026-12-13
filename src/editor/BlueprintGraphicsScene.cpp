@@ -184,6 +184,11 @@ std::vector<quint64> BlueprintGraphicsScene::selectedCommentIds() const
 	return ids;
 }
 
+CommentBoxGraphicsItem *BlueprintGraphicsScene::commentGraphicsItem(quint64 commentId) const
+{
+	return m_commentItems.value(commentId).data();
+}
+
 void BlueprintGraphicsScene::selectCommentBox(quint64 commentId)
 {
 	clearSelection();

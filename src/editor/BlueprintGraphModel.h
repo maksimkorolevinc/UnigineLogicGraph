@@ -3,6 +3,7 @@
 #include "../codegen/ICodegenBackend.h"
 #include "../core/BlueprintClipboard.h"
 #include "../core/BlueprintGraph.h"
+#include "../core/GraphRefactor.h"
 #include "../core/NodeCatalog.h"
 #include "../core/TypeSystem.h"
 
@@ -148,6 +149,11 @@ public:
 		const Core::ClipboardPayload &payload,
 		const QPointF &delta,
 		const QString &undoLabel = QStringLiteral("Paste"));
+
+	Core::CollapseResult collapseSelectionToFunction(
+		const std::vector<quint64> &selectedNodeIds,
+		const std::vector<quint64> &selectedCommentIds,
+		const QString &functionBaseName = QStringLiteral("CollapsedFunction"));
 
 	int reloadExternalCatalogs(const QStringList &catalogDirs);
 	const QStringList &catalogSearchDirs() const { return m_catalogDirs; }

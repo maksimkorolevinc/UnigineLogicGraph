@@ -61,6 +61,9 @@ Q_SIGNALS:
 	void eventDispatcherSelected(const QString &dispatcherId);
 	void eventDispatcherDoubleClicked(const QString &dispatcherId);
 	void classSettingsRequested();
+	void findVariableReferencesRequested(const QString &variableId);
+	void findFunctionReferencesRequested(const QString &graphId);
+	void findEventDispatcherReferencesRequested(const QString &dispatcherId);
 
 private Q_SLOTS:
 	void onAddFunction();
@@ -75,6 +78,9 @@ private Q_SLOTS:
 	void onRemoveSelectedVariable();
 	void onSelectionChanged();
 	void onItemDoubleClicked(QListWidgetItem *item);
+	void onFunctionContextMenu(const QPoint &pos);
+	void onEventContextMenu(const QPoint &pos);
+	void onVariableContextMenu(const QPoint &pos);
 
 private:
 	BlueprintGraphModel *m_model = nullptr;

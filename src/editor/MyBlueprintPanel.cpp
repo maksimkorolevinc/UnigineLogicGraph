@@ -4,6 +4,7 @@
 
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QMenu>
 #include <QMimeData>
 #include <QPainter>
 #include <QPixmap>
@@ -164,6 +165,7 @@ MyBlueprintPanel::MyBlueprintPanel(BlueprintGraphModel *model, QWidget *parent)
 	funcRow->addWidget(delFuncBtn);
 
 	m_funcList = new DraggableFunctionList(funcContainer);
+	m_funcList->setContextMenuPolicy(Qt::CustomContextMenu);
 	funcLayout->addLayout(funcRow);
 	funcLayout->addWidget(m_funcList, 1);
 
@@ -199,6 +201,7 @@ MyBlueprintPanel::MyBlueprintPanel(BlueprintGraphModel *model, QWidget *parent)
 	evRow->addWidget(delEvBtn);
 
 	m_eventList = new DraggableEventList(evContainer);
+	m_eventList->setContextMenuPolicy(Qt::CustomContextMenu);
 	evLayout->addLayout(evRow);
 	evLayout->addWidget(m_eventList, 1);
 
@@ -234,6 +237,7 @@ MyBlueprintPanel::MyBlueprintPanel(BlueprintGraphModel *model, QWidget *parent)
 	topRow->addWidget(delBtn);
 
 	m_list = new DraggableVariableList(varContainer);
+	m_list->setContextMenuPolicy(Qt::CustomContextMenu);
 	varLayout->addLayout(topRow);
 	varLayout->addWidget(m_list, 1);
 
@@ -257,16 +261,19 @@ MyBlueprintPanel::MyBlueprintPanel(BlueprintGraphModel *model, QWidget *parent)
 	connect(delFuncBtn, &QToolButton::clicked, this, &MyBlueprintPanel::onRemoveSelectedFunction);
 	connect(m_funcList, &QListWidget::itemSelectionChanged, this, &MyBlueprintPanel::onFunctionSelectionChanged);
 	connect(m_funcList, &QListWidget::itemDoubleClicked, this, &MyBlueprintPanel::onFunctionItemDoubleClicked);
+	connect(m_funcList, &QWidget::customContextMenuRequested, this, &MyBlueprintPanel::onFunctionContextMenu);
 
 	connect(addEvBtn, &QToolButton::clicked, this, &MyBlueprintPanel::onAddEventDispatcher);
 	connect(delEvBtn, &QToolButton::clicked, this, &MyBlueprintPanel::onRemoveSelectedEventDispatcher);
 	connect(m_eventList, &QListWidget::itemSelectionChanged, this, &MyBlueprintPanel::onEventSelectionChanged);
 	connect(m_eventList, &QListWidget::itemDoubleClicked, this, &MyBlueprintPanel::onEventItemDoubleClicked);
+	connect(m_eventList, &QWidget::customContextMenuRequested, this, &MyBlueprintPanel::onEventContextMenu);
 
 	connect(addBtn, &QToolButton::clicked, this, &MyBlueprintPanel::onAddVariable);
 	connect(delBtn, &QToolButton::clicked, this, &MyBlueprintPanel::onRemoveSelectedVariable);
 	connect(m_list, &QListWidget::itemSelectionChanged, this, &MyBlueprintPanel::onSelectionChanged);
 	connect(m_list, &QListWidget::itemDoubleClicked, this, &MyBlueprintPanel::onItemDoubleClicked);
+	connect(m_list, &QWidget::customContextMenuRequested, this, &MyBlueprintPanel::onVariableContextMenu);
 
 	if (m_model)
 	{
@@ -543,6 +550,94 @@ void MyBlueprintPanel::onItemDoubleClicked(QListWidgetItem *item)
 	const QString varId = item->data(kRoleVarId).toString();
 	if (!varId.isEmpty())
 		Q_EMIT variableDoubleClicked(varId);
+}
+
+void MyBlueprintPanel::onFunctionContextMenu(const QPoint &pos)
+{
+	if (!m_funcList)
+		return;
+	QListWidgetItem *item = m_funcList->itemAt(pos);
+	if (!item)
+		return;
+	m_funcList->setCurrentItem(item);
+
+	const QString graphId = item->data(kRoleGraphId).toString();
+	const bool isEventGraph = item->data(kRoleIsEventGraph).toBool();
+	if (graphId.isEmpty())
+		return;
+
+	QMenu menu(this);
+	if (isEventGraph)
+	{
+		menu.addAction(QStringLiteral("Open EventGraph"), this, [this, graphId]() {
+			Q_EMIT functionOpenRequested(graphId);
+		});
+	}
+	else
+	{
+		menu.addAction(QStringLiteral("Open Graph"), this, [this, graphId]() {
+			Q_EMIT functionOpenRequested(graphId);
+		});
+		menu.addAction(QStringLiteral("Find References"), this, [this, graphId]() {
+			Q_EMIT findFunctionReferencesRequested(graphId);
+		});
+		menu.addSeparator();
+		menu.addAction(QStringLiteral("Delete Function"), this, [this, graphId]() {
+			if (m_model && m_model->removeFunctionGraph(graphId))
+				Q_EMIT classSettingsRequested();
+		});
+	}
+	menu.exec(m_funcList->viewport()->mapToGlobal(pos));
+}
+
+void MyBlueprintPanel::onEventContextMenu(const QPoint &pos)
+{
+	if (!m_eventList)
+		return;
+	QListWidgetItem *item = m_eventList->itemAt(pos);
+	if (!item)
+		return;
+	m_eventList->setCurrentItem(item);
+
+	const QString dispId = item->data(kRoleDispatcherId).toString();
+	if (dispId.isEmpty())
+		return;
+
+	QMenu menu(this);
+	menu.addAction(QStringLiteral("Find References"), this, [this, dispId]() {
+		Q_EMIT findEventDispatcherReferencesRequested(dispId);
+	});
+	menu.addSeparator();
+	menu.addAction(QStringLiteral("Delete Event Dispatcher"), this, [this, dispId]() {
+		if (m_model && m_model->removeEventDispatcher(dispId))
+			Q_EMIT classSettingsRequested();
+	});
+	menu.exec(m_eventList->viewport()->mapToGlobal(pos));
+}
+
+void MyBlueprintPanel::onVariableContextMenu(const QPoint &pos)
+{
+	if (!m_list)
+		return;
+	QListWidgetItem *item = m_list->itemAt(pos);
+	if (!item)
+		return;
+	m_list->setCurrentItem(item);
+
+	const QString varId = item->data(kRoleVarId).toString();
+	if (varId.isEmpty())
+		return;
+
+	QMenu menu(this);
+	menu.addAction(QStringLiteral("Find References"), this, [this, varId]() {
+		Q_EMIT findVariableReferencesRequested(varId);
+	});
+	menu.addSeparator();
+	menu.addAction(QStringLiteral("Delete Variable"), this, [this, varId]() {
+		if (m_model && m_model->removeVariable(varId))
+			Q_EMIT classSettingsRequested();
+	});
+	menu.exec(m_list->viewport()->mapToGlobal(pos));
 }
 
 } // namespace LogicGraph::Editor

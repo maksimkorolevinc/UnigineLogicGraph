@@ -36,6 +36,7 @@ public:
 
 	void syncCommentBoxes();
 	std::vector<quint64> selectedCommentIds() const;
+	CommentBoxGraphicsItem *commentGraphicsItem(quint64 commentId) const;
 	void selectCommentBox(quint64 commentId);
 	void selectItems(const std::vector<QtNodes::NodeId> &nodeIds, const std::vector<quint64> &commentIds);
 	void deleteSelectedCommentBoxes();

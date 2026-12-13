@@ -5,6 +5,8 @@
 #include "codegen/CSharpComponentBackend.h"
 #include "editor/BlueprintGraphModel.h"
 #include "editor/BlueprintGraphicsScene.h"
+#include "editor/BlueprintSearchPanel.h"
+#include "editor/CommentBoxGraphicsItem.h"
 #include "editor/CompileOutputPanel.h"
 #include "editor/DetailsPanel.h"
 #include "editor/MyBlueprintPanel.h"
@@ -21,23 +23,30 @@
 #include <QtNodes/internal/ConnectionState.hpp>
 #include <QtNodes/internal/NodeGraphicsObject.hpp>
 
+#include <QAbstractSpinBox>
 #include <QAction>
 #include <QApplication>
 #include <QClipboard>
+#include <QComboBox>
 #include <QCursor>
 #include <QDesktopServices>
 #include <QDir>
+#include <QEvent>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFrame>
 #include <QHBoxLayout>
+#include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QKeyEvent>
+#include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
 #include <QMimeData>
+#include <QPlainTextEdit>
 #include <QProcess>
 #include <QPushButton>
 #include <QRegularExpression>
@@ -45,6 +54,7 @@
 #include <QSizePolicy>
 #include <QSplitter>
 #include <QTabBar>
+#include <QTextEdit>
 #include <QTextStream>
 #include <QTimer>
 #include <QToolBar>
@@ -206,6 +216,7 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	: QWidget(parent)
 {
 	setObjectName(QStringLiteral("LogicGraphEditorWindow"));
+	setFocusPolicy(Qt::ClickFocus);
 	applyUnigineDarkGraphStyle();
 	setStyleSheet(logicGraphWindowStylesheet());
 
@@ -216,6 +227,7 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	m_myBlueprint = new Editor::MyBlueprintPanel(m_graphModel.get(), this);
 	m_palette = new NodePaletteWidget(m_graphModel.get(), this);
 	m_detailsPanel = new Editor::DetailsPanel(m_graphModel.get(), this);
+	m_searchPanel = new Editor::BlueprintSearchPanel(m_graphModel.get(), this);
 	m_compileOutput = new Editor::CompileOutputPanel(this);
 
 	m_view = new LogicGraphView(m_scene, this);
@@ -227,27 +239,30 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	m_leftSidebar = m_palette;
 	m_leftSidebar->setMinimumWidth(210);
 
-	// Center column: Graph Tabs + Graph View + collapsible Output Log
+	// Center column: Graph Tabs + Graph View + collapsible Find / Output drawers
 	m_graphTabs = new QTabBar(this);
 	m_graphTabs->setObjectName(QStringLiteral("LogicGraphTabs"));
 	m_graphTabs->setExpanding(false);
 	m_graphTabs->setDrawBase(false);
 
+	m_searchPanel->setVisible(false);
 	m_compileOutput->setVisible(false);
-	auto *centerSplitter = new QSplitter(Qt::Vertical, this);
-	centerSplitter->setHandleWidth(1);
-	centerSplitter->addWidget(m_view);
-	centerSplitter->addWidget(m_compileOutput);
-	centerSplitter->setStretchFactor(0, 1);
-	centerSplitter->setStretchFactor(1, 0);
-	centerSplitter->setSizes({620, 110});
+	m_centerSplitter = new QSplitter(Qt::Vertical, this);
+	m_centerSplitter->setHandleWidth(1);
+	m_centerSplitter->addWidget(m_view);
+	m_centerSplitter->addWidget(m_searchPanel);
+	m_centerSplitter->addWidget(m_compileOutput);
+	m_centerSplitter->setStretchFactor(0, 1);
+	m_centerSplitter->setStretchFactor(1, 0);
+	m_centerSplitter->setStretchFactor(2, 0);
+	m_centerSplitter->setSizes({620, 155, 115});
 
 	auto *centerContainer = new QWidget(this);
 	auto *centerLayout = new QVBoxLayout(centerContainer);
 	centerLayout->setContentsMargins(0, 0, 0, 0);
 	centerLayout->setSpacing(0);
 	centerLayout->addWidget(m_graphTabs);
-	centerLayout->addWidget(centerSplitter, 1);
+	centerLayout->addWidget(m_centerSplitter, 1);
 
 	// Main horizontal layout: Left Sidebar | Graph Canvas | Details Inspector
 	m_detailsPanel->setMinimumWidth(220);
@@ -303,8 +318,19 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	QAction *editDelAct = editMenu->addAction(QStringLiteral("Delete (Del)"), this, &LogicGraphWindow::onDeleteSelected);
 	editMenu->addSeparator();
 	editMenu->addAction(QStringLiteral("Add Comment Box (C)"), this, &LogicGraphWindow::onAddCommentBox);
+	editMenu->addAction(QStringLiteral("Find in Blueprint... (Ctrl+F)"), this, &LogicGraphWindow::onOpenFindInBlueprint);
+	editMenu->addSeparator();
+	QAction *editCollapseAct = editMenu->addAction(QStringLiteral("Collapse to Function..."), this, &LogicGraphWindow::onCollapseSelectionToFunction);
+	QMenu *editAlignMenu = editMenu->addMenu(QStringLiteral("Align"));
+	QAction *editAlignLeftAct = editAlignMenu->addAction(QStringLiteral("Align Left"), this, [this]() { onAlignSelectedNodes(NodeAlignMode::Left); });
+	QAction *editAlignRightAct = editAlignMenu->addAction(QStringLiteral("Align Right"), this, [this]() { onAlignSelectedNodes(NodeAlignMode::Right); });
+	QAction *editAlignTopAct = editAlignMenu->addAction(QStringLiteral("Align Top"), this, [this]() { onAlignSelectedNodes(NodeAlignMode::Top); });
+	QAction *editAlignBottomAct = editAlignMenu->addAction(QStringLiteral("Align Bottom"), this, [this]() { onAlignSelectedNodes(NodeAlignMode::Bottom); });
+	editAlignMenu->addSeparator();
+	QAction *editDistHorizAct = editAlignMenu->addAction(QStringLiteral("Distribute Horizontally"), this, [this]() { onDistributeSelectedNodes(true); });
+	QAction *editDistVertAct = editAlignMenu->addAction(QStringLiteral("Distribute Vertically"), this, [this]() { onDistributeSelectedNodes(false); });
 
-	connect(editMenu, &QMenu::aboutToShow, this, [this, editUndoAct, editRedoAct, editCutAct, editCopyAct, editPasteAct, editDupAct, editDelAct]() {
+	connect(editMenu, &QMenu::aboutToShow, this, [this, editUndoAct, editRedoAct, editCutAct, editCopyAct, editPasteAct, editDupAct, editDelAct, editCollapseAct, editAlignLeftAct, editAlignRightAct, editAlignTopAct, editAlignBottomAct, editDistHorizAct, editDistVertAct]() {
 		const bool canUndo = m_graphModel && m_graphModel->undoStack().canUndo();
 		const bool canRedo = m_graphModel && m_graphModel->undoStack().canRedo();
 		const QString undoTxt = m_graphModel ? m_graphModel->undoStack().undoText() : QString();
@@ -316,8 +342,10 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 
 		bool hasCopyable = false;
 		bool hasCompleteWire = false;
+		size_t selectedNodeCount = 0;
 		if (m_scene && m_graphModel)
 		{
+			selectedNodeCount = m_scene->selectedNodes().size();
 			hasCopyable = !m_scene->selectedCommentIds().empty();
 			if (!hasCopyable)
 			{
@@ -351,6 +379,15 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 		editDupAct->setEnabled(hasCopyable);
 		editPasteAct->setEnabled(hasValidClipboardPayload());
 		editDelAct->setEnabled(hasCopyable || hasCompleteWire);
+		editCollapseAct->setEnabled(canCollapseCurrentSelection());
+		const bool canAlign = (selectedNodeCount >= 2);
+		const bool canDistribute = (selectedNodeCount >= 3);
+		editAlignLeftAct->setEnabled(canAlign);
+		editAlignRightAct->setEnabled(canAlign);
+		editAlignTopAct->setEnabled(canAlign);
+		editAlignBottomAct->setEnabled(canAlign);
+		editDistHorizAct->setEnabled(canDistribute);
+		editDistVertAct->setEnabled(canDistribute);
 	});
 	editBtn->setMenu(editMenu);
 	toolbar->addWidget(editBtn);
@@ -410,6 +447,11 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	detailsToggle->setChecked(true);
 	connect(detailsToggle, &QAction::toggled, m_detailsPanel, &QWidget::setVisible);
 
+	m_searchViewAction = viewMenu->addAction(QStringLiteral("Find in Blueprint (Ctrl+F)"));
+	m_searchViewAction->setCheckable(true);
+	m_searchViewAction->setChecked(false);
+	connect(m_searchViewAction, &QAction::toggled, this, &LogicGraphWindow::setSearchPanelVisible);
+
 	m_outputLogViewAction = viewMenu->addAction(QStringLiteral("Output Log"));
 	m_outputLogViewAction->setCheckable(true);
 	m_outputLogViewAction->setChecked(false);
@@ -444,6 +486,20 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 
 	m_statusLabel = new QLabel(statusBar);
 	m_statusLabel->setProperty("lgRole", QStringLiteral("status"));
+
+	m_findToggleBtn = new QToolButton(statusBar);
+	m_findToggleBtn->setText(QStringLiteral("Find"));
+	m_findToggleBtn->setCheckable(true);
+	m_findToggleBtn->setChecked(false);
+	m_findToggleBtn->setAutoRaise(true);
+	m_findToggleBtn->setProperty("lgCompact", true);
+	m_findToggleBtn->setFixedHeight(20);
+	m_findToggleBtn->setToolTip(QStringLiteral("Toggle Find in Blueprint (Ctrl+F)"));
+	connect(m_findToggleBtn, &QToolButton::toggled, this, [this](bool checked) {
+		setSearchPanelVisible(checked);
+		if (checked && m_searchPanel)
+			m_searchPanel->focusSearchInput();
+	});
 
 	m_logToggleBtn = new QToolButton(statusBar);
 	m_logToggleBtn->setText(QStringLiteral("Log"));
@@ -494,6 +550,7 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	connect(m_view, &QtNodes::GraphicsView::scaleChanged, this, &LogicGraphWindow::updateZoomLabel);
 
 	statusLayout->addWidget(m_statusLabel, 1);
+	statusLayout->addWidget(m_findToggleBtn);
 	statusLayout->addWidget(m_logToggleBtn);
 	statusLayout->addWidget(zoomOutBtn);
 	statusLayout->addWidget(m_zoomLabel);
@@ -536,8 +593,15 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	connect(m_myBlueprint, &Editor::MyBlueprintPanel::eventDispatcherSelected, m_detailsPanel, &Editor::DetailsPanel::inspectEventDispatcher);
 	connect(m_myBlueprint, &Editor::MyBlueprintPanel::eventDispatcherDoubleClicked, this, &LogicGraphWindow::onEventDispatcherDoubleClicked);
 	connect(m_myBlueprint, &Editor::MyBlueprintPanel::classSettingsRequested, m_detailsPanel, &Editor::DetailsPanel::inspectClassSettings);
+	connect(m_myBlueprint, &Editor::MyBlueprintPanel::findVariableReferencesRequested, this, &LogicGraphWindow::onFindVariableReferences);
+	connect(m_myBlueprint, &Editor::MyBlueprintPanel::findFunctionReferencesRequested, this, &LogicGraphWindow::onFindFunctionReferences);
+	connect(m_myBlueprint, &Editor::MyBlueprintPanel::findEventDispatcherReferencesRequested, this, &LogicGraphWindow::onFindEventDispatcherReferences);
 	connect(m_detailsPanel, &Editor::DetailsPanel::compileRequested, this, &LogicGraphWindow::onCompileBlueprint);
 	connect(m_detailsPanel, &Editor::DetailsPanel::attachRequested, this, &LogicGraphWindow::onAttachToSelectedNodes);
+	connect(m_searchPanel, &Editor::BlueprintSearchPanel::matchActivated, this, &LogicGraphWindow::onSearchMatchActivated);
+	connect(m_searchPanel, &Editor::BlueprintSearchPanel::closeRequested, this, [this]() {
+		setSearchPanelVisible(false);
+	});
 	connect(m_compileOutput, &Editor::CompileOutputPanel::diagnosticActivated, this, &LogicGraphWindow::onDiagnosticActivated);
 	connect(m_compileOutput, &Editor::CompileOutputPanel::closeRequested, this, [this]() {
 		setOutputLogVisible(false);
@@ -586,21 +650,17 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 			onSwitchActiveGraph(m_graphTabs->tabData(index).toString());
 	});
 
-	// Editor keyboard shortcuts
+	// Editor keyboard shortcuts (Undo/Redo handled via qApp eventFilter below to preempt UNIGINE MainWindow)
 	auto *saveSc = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_S), this, nullptr, nullptr, Qt::WidgetWithChildrenShortcut);
 	connect(saveSc, &QShortcut::activated, this, &LogicGraphWindow::onSaveGraph);
 	auto *saveAsSc = new QShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_S), this, nullptr, nullptr, Qt::WidgetWithChildrenShortcut);
 	connect(saveAsSc, &QShortcut::activated, this, &LogicGraphWindow::onSaveGraphAs);
-	auto *undoSc = new QShortcut(QKeySequence::Undo, this, nullptr, nullptr, Qt::WidgetWithChildrenShortcut);
-	connect(undoSc, &QShortcut::activated, &m_graphModel->undoStack(), &QUndoStack::undo);
-	auto *redoSc = new QShortcut(QKeySequence::Redo, this, nullptr, nullptr, Qt::WidgetWithChildrenShortcut);
-	connect(redoSc, &QShortcut::activated, &m_graphModel->undoStack(), &QUndoStack::redo);
-	auto *redoShiftSc = new QShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Z), this, nullptr, nullptr, Qt::WidgetWithChildrenShortcut);
-	connect(redoShiftSc, &QShortcut::activated, &m_graphModel->undoStack(), &QUndoStack::redo);
 	auto *compileF7Sc = new QShortcut(QKeySequence(Qt::Key_F7), this, nullptr, nullptr, Qt::WidgetWithChildrenShortcut);
 	connect(compileF7Sc, &QShortcut::activated, this, &LogicGraphWindow::onCompileBlueprint);
 	auto *compileCtrlBSc = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_B), this, nullptr, nullptr, Qt::WidgetWithChildrenShortcut);
 	connect(compileCtrlBSc, &QShortcut::activated, this, &LogicGraphWindow::onCompileBlueprint);
+	auto *findSc = new QShortcut(QKeySequence::Find, this, nullptr, nullptr, Qt::WidgetWithChildrenShortcut);
+	connect(findSc, &QShortcut::activated, this, &LogicGraphWindow::onOpenFindInBlueprint);
 	auto *copySc = new QShortcut(QKeySequence::Copy, m_view, nullptr, nullptr, Qt::WidgetWithChildrenShortcut);
 	connect(copySc, &QShortcut::activated, this, &LogicGraphWindow::onCopySelected);
 	auto *cutSc = new QShortcut(QKeySequence::Cut, m_view, nullptr, nullptr, Qt::WidgetWithChildrenShortcut);
@@ -716,10 +776,15 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	updateSceneSelectionActions();
 	updateStatusBar();
 	updateZoomLabel(m_view->getScale());
+
+	if (qApp)
+		qApp->installEventFilter(this);
 }
 
 LogicGraphWindow::~LogicGraphWindow()
 {
+	if (qApp)
+		qApp->removeEventFilter(this);
 	m_unigineConnections.disconnectAll();
 	if (UnigineEditor::Selection *sel = UnigineEditor::Selection::instance())
 		disconnect(sel, nullptr, this, nullptr);
@@ -751,6 +816,8 @@ LogicGraphWindow::~LogicGraphWindow()
 
 	if (m_detailsPanel)
 		m_detailsPanel->detachModel();
+	if (m_searchPanel)
+		m_searchPanel->detachModel();
 	if (m_myBlueprint)
 		m_myBlueprint->detachModel();
 	if (m_palette)
@@ -772,6 +839,8 @@ LogicGraphWindow::~LogicGraphWindow()
 
 	delete m_detailsPanel;
 	m_detailsPanel = nullptr;
+	delete m_searchPanel;
+	m_searchPanel = nullptr;
 	delete m_myBlueprint;
 	m_myBlueprint = nullptr;
 	delete m_palette;
@@ -780,6 +849,61 @@ LogicGraphWindow::~LogicGraphWindow()
 	m_compileOutput = nullptr;
 
 	m_graphModel.reset();
+}
+
+bool LogicGraphWindow::eventFilter(QObject *watched, QEvent *event)
+{
+	if (!event || !m_graphModel || !isVisible())
+		return QWidget::eventFilter(watched, event);
+
+	const QEvent::Type type = event->type();
+	if (type != QEvent::ShortcutOverride && type != QEvent::KeyPress)
+		return QWidget::eventFilter(watched, event);
+
+	if (QApplication::activePopupWidget() || QApplication::activeModalWidget())
+		return QWidget::eventFilter(watched, event);
+
+	QWidget *fw = QApplication::focusWidget();
+	if (!fw || (fw != this && !this->isAncestorOf(fw)))
+		return QWidget::eventFilter(watched, event);
+
+	if (qobject_cast<QLineEdit *>(fw) ||
+		qobject_cast<QTextEdit *>(fw) ||
+		qobject_cast<QPlainTextEdit *>(fw) ||
+		qobject_cast<QAbstractSpinBox *>(fw))
+	{
+		return QWidget::eventFilter(watched, event);
+	}
+	if (const auto *cb = qobject_cast<QComboBox *>(fw); cb && cb->isEditable())
+		return QWidget::eventFilter(watched, event);
+
+	auto *ke = static_cast<QKeyEvent *>(event);
+	const Qt::KeyboardModifiers mods = ke->modifiers() &
+		(Qt::ControlModifier | Qt::ShiftModifier | Qt::AltModifier | Qt::MetaModifier);
+	const quint32 vk = ke->nativeVirtualKey();
+	const bool isZ = (ke->key() == Qt::Key_Z || vk == 0x5Au);
+	const bool isY = (ke->key() == Qt::Key_Y || vk == 0x59u);
+
+	const bool isUndo = (mods == Qt::ControlModifier && isZ);
+	const bool isRedo = (mods == Qt::ControlModifier && isY) ||
+		(mods == (Qt::ControlModifier | Qt::ShiftModifier) && isZ);
+
+	if (!isUndo && !isRedo)
+		return QWidget::eventFilter(watched, event);
+
+	if (type == QEvent::ShortcutOverride)
+	{
+		ke->accept();
+		return true;
+	}
+
+	if (isUndo)
+		m_graphModel->undoStack().undo();
+	else
+		m_graphModel->undoStack().redo();
+
+	ke->accept();
+	return true;
 }
 
 QString LogicGraphWindow::resolvedProjectDataDir() const
@@ -1887,6 +2011,52 @@ void LogicGraphWindow::onSelectionContextMenu(const QPointF &scenePos, const QPo
 	}
 
 	QMenu menu(this);
+	if (m_scene->selectedNodes().size() == 1)
+	{
+		if (QtNodes::NodeGraphicsObject *ngo = m_scene->selectedNodes().front())
+		{
+			const Core::NodeInstance *ni = m_graphModel->activeGraph().findNode(static_cast<quint64>(ngo->nodeId()));
+			if (ni)
+			{
+				if ((ni->descriptorId == QStringLiteral("core.var.get") ||
+					 ni->descriptorId == QStringLiteral("core.var.set")))
+				{
+					const QString varRef = ni->properties.value(QStringLiteral("variableId")).toString();
+					if (const Core::VariableDecl *v = m_graphModel->document().findVariable(varRef))
+					{
+						menu.addAction(QStringLiteral("Find References to '%1'").arg(v->name), this, [this, id = v->id]() {
+							onFindVariableReferences(id);
+						});
+						menu.addSeparator();
+					}
+				}
+				else if (ni->descriptorId == QStringLiteral("core.func.call"))
+				{
+					const QString graphRef = ni->properties.value(QStringLiteral("graphId")).toString();
+					if (const Core::FunctionGraph *fg = m_graphModel->document().findGraph(graphRef); fg && !fg->isEventGraph)
+					{
+						menu.addAction(QStringLiteral("Find References to '%1'").arg(fg->name), this, [this, id = fg->id]() {
+							onFindFunctionReferences(id);
+						});
+						menu.addSeparator();
+					}
+				}
+				else if (ni->descriptorId == QStringLiteral("core.event.call_dispatcher") ||
+					ni->descriptorId == QStringLiteral("core.event.bind_dispatcher"))
+				{
+					const QString dispRef = ni->properties.value(QStringLiteral("dispatcherId")).toString();
+					if (const Core::EventDispatcherDecl *disp = m_graphModel->document().findEventDispatcher(dispRef))
+					{
+						menu.addAction(QStringLiteral("Find References to '%1'").arg(disp->name), this, [this, id = disp->id]() {
+							onFindEventDispatcherReferences(id);
+						});
+						menu.addSeparator();
+					}
+				}
+			}
+		}
+	}
+
 	QAction *copyAct = menu.addAction(QStringLiteral("Copy (Ctrl+C)"), this, &LogicGraphWindow::onCopySelected);
 	copyAct->setEnabled(hasCopyable);
 	QAction *cutAct = menu.addAction(QStringLiteral("Cut (Ctrl+X)"), this, &LogicGraphWindow::onCutSelected);
@@ -1898,11 +2068,254 @@ void LogicGraphWindow::onSelectionContextMenu(const QPointF &scenePos, const QPo
 	});
 	pasteAct->setEnabled(hasValidClipboardPayload());
 	menu.addSeparator();
+	if (canCollapseCurrentSelection())
+		menu.addAction(QStringLiteral("Collapse to Function..."), this, &LogicGraphWindow::onCollapseSelectionToFunction);
+	if (m_scene->selectedNodes().size() >= 2)
+	{
+		QMenu *alignMenu = menu.addMenu(QStringLiteral("Align"));
+		alignMenu->addAction(QStringLiteral("Align Left"), this, [this]() { onAlignSelectedNodes(NodeAlignMode::Left); });
+		alignMenu->addAction(QStringLiteral("Align Right"), this, [this]() { onAlignSelectedNodes(NodeAlignMode::Right); });
+		alignMenu->addAction(QStringLiteral("Align Top"), this, [this]() { onAlignSelectedNodes(NodeAlignMode::Top); });
+		alignMenu->addAction(QStringLiteral("Align Bottom"), this, [this]() { onAlignSelectedNodes(NodeAlignMode::Bottom); });
+		alignMenu->addSeparator();
+		const bool canDistribute = (m_scene->selectedNodes().size() >= 3);
+		QAction *distHorizAct = alignMenu->addAction(QStringLiteral("Distribute Horizontally"), this, [this]() { onDistributeSelectedNodes(true); });
+		distHorizAct->setEnabled(canDistribute);
+		QAction *distVertAct = alignMenu->addAction(QStringLiteral("Distribute Vertically"), this, [this]() { onDistributeSelectedNodes(false); });
+		distVertAct->setEnabled(canDistribute);
+	}
 	if (hasAnyNode)
 		menu.addAction(QStringLiteral("Add Comment Around Selection (C)"), this, &LogicGraphWindow::onAddCommentBox);
 	QAction *delAct = menu.addAction(QStringLiteral("Delete (Del)"), this, &LogicGraphWindow::onDeleteSelected);
 	delAct->setEnabled(hasCopyable || hasCompleteWire);
 	menu.exec(globalPos);
+}
+
+bool LogicGraphWindow::canCollapseCurrentSelection() const
+{
+	if (!m_scene || !m_graphModel)
+		return false;
+
+	for (QtNodes::NodeGraphicsObject *ngo : m_scene->selectedNodes())
+	{
+		if (!ngo)
+			continue;
+		const Core::NodeInstance *ni = m_graphModel->activeGraph().findNode(static_cast<quint64>(ngo->nodeId()));
+		if (!ni)
+			continue;
+		const Core::NodeDescriptor *desc = m_graphModel->catalog().findNode(ni->descriptorId);
+		if (!desc || desc->isEntryPoint)
+			continue;
+		if (ni->descriptorId == QStringLiteral("core.func.entry") ||
+			ni->descriptorId == QStringLiteral("core.func.return") ||
+			ni->descriptorId == QStringLiteral("core.flow.return"))
+		{
+			continue;
+		}
+		return true;
+	}
+	return false;
+}
+
+void LogicGraphWindow::onCollapseSelectionToFunction()
+{
+	if (!m_scene || !m_graphModel)
+		return;
+
+	std::vector<quint64> nodeIds;
+	for (QtNodes::NodeGraphicsObject *ngo : m_scene->selectedNodes())
+	{
+		if (ngo)
+			nodeIds.push_back(static_cast<quint64>(ngo->nodeId()));
+	}
+	const std::vector<quint64> commentIds = m_scene->selectedCommentIds();
+
+	if (nodeIds.empty())
+	{
+		QMessageBox::information(this, QStringLiteral("Collapse to Function"), QStringLiteral("Select at least one node to collapse."));
+		return;
+	}
+
+	bool ok = false;
+	const QString chosenName = QInputDialog::getText(
+		this,
+		QStringLiteral("Collapse to Function"),
+		QStringLiteral("Function name:"),
+		QLineEdit::Normal,
+		QStringLiteral("NewCollapsedFunction"),
+		&ok);
+	if (!ok)
+		return;
+
+	const Core::CollapseResult res = m_graphModel->collapseSelectionToFunction(nodeIds, commentIds, chosenName);
+	if (!res.ok)
+	{
+		QMessageBox::warning(this, QStringLiteral("Collapse to Function"), res.error);
+		return;
+	}
+
+	const QtNodes::NodeId qtCallId = static_cast<QtNodes::NodeId>(res.callNodeId);
+	m_scene->selectItems({qtCallId}, {});
+	if (m_detailsPanel)
+		m_detailsPanel->inspectNode(qtCallId);
+	updateStatusBar();
+
+	if (m_compileOutput)
+	{
+		m_compileOutput->appendStatusMessage(
+			QStringLiteral("[Refactor] Collapsed selection into %1 function '%2' (%3 in, %4 out).")
+				.arg(res.isPure ? QStringLiteral("pure") : QStringLiteral("impure"))
+				.arg(res.newGraphName)
+				.arg(res.inputCount)
+				.arg(res.outputCount));
+	}
+}
+
+void LogicGraphWindow::onAlignSelectedNodes(NodeAlignMode mode)
+{
+	if (!m_scene || !m_graphModel)
+		return;
+
+	struct NodeGeom
+	{
+		QtNodes::NodeId id = QtNodes::InvalidNodeId;
+		QPointF pos;
+		QRectF rect;
+	};
+	std::vector<NodeGeom> items;
+	for (QtNodes::NodeGraphicsObject *ngo : m_scene->selectedNodes())
+	{
+		if (ngo)
+			items.push_back(NodeGeom{ngo->nodeId(), ngo->pos(), ngo->sceneBoundingRect()});
+	}
+	if (items.size() < 2)
+		return;
+
+	double targetEdge = 0.0;
+	QString label;
+	switch (mode)
+	{
+	case NodeAlignMode::Left:
+		targetEdge = items.front().rect.left();
+		for (const auto &it : items)
+			targetEdge = std::min(targetEdge, it.rect.left());
+		label = QStringLiteral("Align Nodes Left");
+		break;
+	case NodeAlignMode::Right:
+		targetEdge = items.front().rect.right();
+		for (const auto &it : items)
+			targetEdge = std::max(targetEdge, it.rect.right());
+		label = QStringLiteral("Align Nodes Right");
+		break;
+	case NodeAlignMode::Top:
+		targetEdge = items.front().rect.top();
+		for (const auto &it : items)
+			targetEdge = std::min(targetEdge, it.rect.top());
+		label = QStringLiteral("Align Nodes Top");
+		break;
+	case NodeAlignMode::Bottom:
+		targetEdge = items.front().rect.bottom();
+		for (const auto &it : items)
+			targetEdge = std::max(targetEdge, it.rect.bottom());
+		label = QStringLiteral("Align Nodes Bottom");
+		break;
+	}
+
+	Editor::ScopedUndoTransaction tx(m_graphModel.get(), label);
+	for (const auto &it : items)
+	{
+		QPointF newPos = it.pos;
+		switch (mode)
+		{
+		case NodeAlignMode::Left:
+			newPos.rx() += (targetEdge - it.rect.left());
+			break;
+		case NodeAlignMode::Right:
+			newPos.rx() += (targetEdge - it.rect.right());
+			break;
+		case NodeAlignMode::Top:
+			newPos.ry() += (targetEdge - it.rect.top());
+			break;
+		case NodeAlignMode::Bottom:
+			newPos.ry() += (targetEdge - it.rect.bottom());
+			break;
+		}
+		m_graphModel->setNodeData(it.id, QtNodes::NodeRole::Position, newPos);
+	}
+}
+
+void LogicGraphWindow::onDistributeSelectedNodes(bool horizontal)
+{
+	if (!m_scene || !m_graphModel)
+		return;
+
+	struct NodeGeom
+	{
+		QtNodes::NodeId id = QtNodes::InvalidNodeId;
+		QPointF pos;
+		QRectF rect;
+	};
+	std::vector<NodeGeom> items;
+	for (QtNodes::NodeGraphicsObject *ngo : m_scene->selectedNodes())
+	{
+		if (ngo)
+			items.push_back(NodeGeom{ngo->nodeId(), ngo->pos(), ngo->sceneBoundingRect()});
+	}
+	if (items.size() < 3)
+		return;
+
+	std::sort(items.begin(), items.end(), [horizontal](const NodeGeom &a, const NodeGeom &b) {
+		const double ca = horizontal ? a.rect.center().x() : a.rect.center().y();
+		const double cb = horizontal ? b.rect.center().x() : b.rect.center().y();
+		if (ca != cb)
+			return ca < cb;
+		return a.id < b.id;
+	});
+
+	const double startEdge = horizontal ? items.front().rect.left() : items.front().rect.top();
+	const double endEdge = horizontal ? items.back().rect.right() : items.back().rect.bottom();
+	double totalExtent = 0.0;
+	for (const auto &it : items)
+		totalExtent += (horizontal ? it.rect.width() : it.rect.height());
+
+	const double gap = (endEdge - startEdge - totalExtent) / static_cast<double>(items.size() - 1);
+	Editor::ScopedUndoTransaction tx(
+		m_graphModel.get(),
+		horizontal ? QStringLiteral("Distribute Horizontally") : QStringLiteral("Distribute Vertically"));
+
+	if (gap >= 0.0)
+	{
+		double cursor = startEdge + (horizontal ? items.front().rect.width() : items.front().rect.height()) + gap;
+		for (size_t i = 1; i + 1 < items.size(); ++i)
+		{
+			const NodeGeom &it = items[i];
+			QPointF newPos = it.pos;
+			if (horizontal)
+				newPos.rx() += (cursor - it.rect.left());
+			else
+				newPos.ry() += (cursor - it.rect.top());
+			m_graphModel->setNodeData(it.id, QtNodes::NodeRole::Position, newPos);
+			cursor += (horizontal ? it.rect.width() : it.rect.height()) + gap;
+		}
+	}
+	else
+	{
+		const double firstCenter = horizontal ? items.front().rect.center().x() : items.front().rect.center().y();
+		const double lastCenter = horizontal ? items.back().rect.center().x() : items.back().rect.center().y();
+		const double step = (lastCenter - firstCenter) / static_cast<double>(items.size() - 1);
+		for (size_t i = 1; i + 1 < items.size(); ++i)
+		{
+			const NodeGeom &it = items[i];
+			const double desiredCenter = firstCenter + step * static_cast<double>(i);
+			const double curCenter = horizontal ? it.rect.center().x() : it.rect.center().y();
+			QPointF newPos = it.pos;
+			if (horizontal)
+				newPos.rx() += (desiredCenter - curCenter);
+			else
+				newPos.ry() += (desiredCenter - curCenter);
+			m_graphModel->setNodeData(it.id, QtNodes::NodeRole::Position, newPos);
+		}
+	}
 }
 
 void LogicGraphWindow::onDuplicateSelectedNodes()
@@ -1970,7 +2383,11 @@ void LogicGraphWindow::onDiagnosticActivated(const QString &graphId, QtNodes::No
 	if (!m_scene || !m_view || !m_graphModel)
 		return;
 	if (!graphId.isEmpty() && graphId != m_graphModel->activeGraphId())
-		onSwitchActiveGraph(graphId);
+	{
+		m_scene->clearSelection();
+		if (m_graphModel->setActiveGraph(graphId))
+			updateStatusBar();
+	}
 	if (nodeId == QtNodes::InvalidNodeId || !m_graphModel->nodeExists(nodeId))
 		return;
 	m_scene->clearSelection();
@@ -1980,6 +2397,78 @@ void LogicGraphWindow::onDiagnosticActivated(const QString &graphId, QtNodes::No
 		m_view->centerOn(ngo);
 	}
 	m_detailsPanel->inspectNode(nodeId);
+}
+
+void LogicGraphWindow::onOpenFindInBlueprint()
+{
+	setSearchPanelVisible(true);
+	if (m_searchPanel)
+		m_searchPanel->focusSearchInput();
+}
+
+void LogicGraphWindow::onFindVariableReferences(const QString &variableId)
+{
+	if (variableId.isEmpty())
+		return;
+	setSearchPanelVisible(true);
+	if (m_searchPanel)
+		m_searchPanel->showVariableReferences(variableId);
+}
+
+void LogicGraphWindow::onFindFunctionReferences(const QString &graphId)
+{
+	if (graphId.isEmpty())
+		return;
+	setSearchPanelVisible(true);
+	if (m_searchPanel)
+		m_searchPanel->showFunctionReferences(graphId);
+}
+
+void LogicGraphWindow::onFindEventDispatcherReferences(const QString &dispatcherId)
+{
+	if (dispatcherId.isEmpty())
+		return;
+	setSearchPanelVisible(true);
+	if (m_searchPanel)
+		m_searchPanel->showEventDispatcherReferences(dispatcherId);
+}
+
+void LogicGraphWindow::onSearchMatchActivated(
+	const QString &graphId,
+	Core::SearchTargetKind kind,
+	quint64 targetId)
+{
+	if (!m_scene || !m_view || !m_graphModel)
+		return;
+	if (!graphId.isEmpty() && graphId != m_graphModel->activeGraphId())
+	{
+		m_scene->clearSelection();
+		if (!m_graphModel->setActiveGraph(graphId))
+			return;
+		updateStatusBar();
+	}
+
+	if (kind == Core::SearchTargetKind::Comment)
+	{
+		m_scene->selectCommentBox(targetId);
+		if (auto *item = m_scene->commentGraphicsItem(targetId))
+			m_view->centerOn(item);
+		if (m_detailsPanel)
+			m_detailsPanel->inspectCommentBox(targetId);
+		return;
+	}
+
+	const QtNodes::NodeId qid = static_cast<QtNodes::NodeId>(targetId);
+	if (qid == QtNodes::InvalidNodeId || !m_graphModel->nodeExists(qid))
+		return;
+	m_scene->clearSelection();
+	if (auto *ngo = m_scene->nodeGraphicsObject(qid))
+	{
+		ngo->setSelected(true);
+		m_view->centerOn(ngo);
+	}
+	if (m_detailsPanel)
+		m_detailsPanel->inspectNode(qid);
 }
 
 bool LogicGraphWindow::confirmDiscardChanges()
@@ -2066,10 +2555,54 @@ void LogicGraphWindow::updateSceneSelectionActions()
 	}
 }
 
+void LogicGraphWindow::setSearchPanelVisible(bool visible)
+{
+	if (m_searchPanel)
+	{
+		m_searchPanel->setVisible(visible);
+		if (visible && m_centerSplitter)
+		{
+			QList<int> sizes = m_centerSplitter->sizes();
+			if (sizes.size() >= 3 && sizes[1] <= 0)
+			{
+				const int take = 160;
+				sizes[0] = std::max(160, sizes[0] - take);
+				sizes[1] = take;
+				m_centerSplitter->setSizes(sizes);
+			}
+		}
+	}
+	if (m_searchViewAction)
+	{
+		const bool prev = m_searchViewAction->blockSignals(true);
+		m_searchViewAction->setChecked(visible);
+		m_searchViewAction->blockSignals(prev);
+	}
+	if (m_findToggleBtn)
+	{
+		const bool prev = m_findToggleBtn->blockSignals(true);
+		m_findToggleBtn->setChecked(visible);
+		m_findToggleBtn->blockSignals(prev);
+	}
+}
+
 void LogicGraphWindow::setOutputLogVisible(bool visible)
 {
 	if (m_compileOutput)
+	{
 		m_compileOutput->setVisible(visible);
+		if (visible && m_centerSplitter)
+		{
+			QList<int> sizes = m_centerSplitter->sizes();
+			if (sizes.size() >= 3 && sizes[2] <= 0)
+			{
+				const int take = 120;
+				sizes[0] = std::max(160, sizes[0] - take);
+				sizes[2] = take;
+				m_centerSplitter->setSizes(sizes);
+			}
+		}
+	}
 	if (m_outputLogViewAction)
 	{
 		const bool prev = m_outputLogViewAction->blockSignals(true);
@@ -2265,7 +2798,7 @@ void LogicGraphWindow::updateStatusBar()
 			.arg(m_graphModel->activeGraph().name)
 			.arg(nodeCount));
 	m_statusLabel->setToolTip(
-		QStringLiteral("Catalog: %1 nodes\nShortcuts: F7 / Ctrl+B Compile | Ctrl+S Save | Ctrl+Z/Y Undo/Redo | Ctrl+C/X/V Copy/Cut/Paste | Ctrl+D Duplicate | F Frame | C Comment")
+		QStringLiteral("Catalog: %1 nodes\nShortcuts: F7 / Ctrl+B Compile | Ctrl+S Save | Ctrl+F Find | Ctrl+Z/Y Undo/Redo | Ctrl+C/X/V Copy/Cut/Paste | Ctrl+D Duplicate | F Frame | C Comment")
 			.arg(m_graphModel->catalog().allNodes().size()));
 }
 

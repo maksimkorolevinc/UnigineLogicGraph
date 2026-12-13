@@ -292,7 +292,7 @@ LogicGraphView::LogicGraphView(QtNodes::BasicGraphicsScene *scene, QWidget *pare
 		{
 			removeAction(act);
 			act->setEnabled(false);
-			act->setShortcut(QKeySequence());
+			act->setShortcuts({});
 		}
 	}
 }

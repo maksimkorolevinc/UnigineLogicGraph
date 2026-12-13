@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/BlueprintClipboard.h"
+#include "core/BlueprintSearch.h"
 
 #include <QtNodes/Definitions>
 
@@ -20,6 +21,7 @@
 
 class QAction;
 class QProcess;
+class QSplitter;
 class QTabBar;
 class QTimer;
 class QToolButton;
@@ -31,6 +33,7 @@ namespace Editor
 {
 class BlueprintGraphModel;
 class BlueprintGraphicsScene;
+class BlueprintSearchPanel;
 class CompileOutputPanel;
 class DetailsPanel;
 class MyBlueprintPanel;
@@ -88,8 +91,28 @@ public Q_SLOTS:
 	void onPasteClipboard();
 	void onDeleteSelected();
 	void onFrameSelectionOrFit();
+	void onOpenFindInBlueprint();
+	void onFindVariableReferences(const QString &variableId);
+	void onFindFunctionReferences(const QString &graphId);
+	void onFindEventDispatcherReferences(const QString &dispatcherId);
+	void onSearchMatchActivated(const QString &graphId, LogicGraph::Core::SearchTargetKind kind, quint64 targetId);
+	void onCollapseSelectionToFunction();
+
+protected:
+	bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
+	enum class NodeAlignMode
+	{
+		Left,
+		Right,
+		Top,
+		Bottom
+	};
+
+	void onAlignSelectedNodes(NodeAlignMode mode);
+	void onDistributeSelectedNodes(bool horizontal);
+	bool canCollapseCurrentSelection() const;
 	void onPasteClipboardAt(const QPointF &sceneAnchor, bool exactAnchor);
 	void onSelectionContextMenu(const QPointF &scenePos, const QPoint &globalPos);
 	bool hasValidClipboardPayload() const;
@@ -102,6 +125,7 @@ private:
 	void markDirty(bool dirty);
 	void updateWindowTitle();
 	void updateSceneSelectionActions();
+	void setSearchPanelVisible(bool visible);
 	void setOutputLogVisible(bool visible);
 	void updateLogToggleText();
 	void tryCompletePendingAttach();
@@ -119,7 +143,9 @@ private:
 	Editor::MyBlueprintPanel *m_myBlueprint = nullptr;
 	NodePaletteWidget *m_palette = nullptr;
 	Editor::DetailsPanel *m_detailsPanel = nullptr;
+	Editor::BlueprintSearchPanel *m_searchPanel = nullptr;
 	Editor::CompileOutputPanel *m_compileOutput = nullptr;
+	QSplitter *m_centerSplitter = nullptr;
 	QTabBar *m_graphTabs = nullptr;
 	LogicGraphView *m_view = nullptr;
 	QWidget *m_leftSidebar = nullptr;
@@ -127,7 +153,9 @@ private:
 	QLabel *m_zoomLabel = nullptr;
 	QAction *m_attachAction = nullptr;
 	QAction *m_openSelectedAssetAction = nullptr;
+	QAction *m_searchViewAction = nullptr;
 	QAction *m_outputLogViewAction = nullptr;
+	QToolButton *m_findToggleBtn = nullptr;
 	QToolButton *m_logToggleBtn = nullptr;
 	QProcess *m_indexerProcess = nullptr;
 	QTimer *m_pendingAttachTimeout = nullptr;
