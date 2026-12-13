@@ -20,10 +20,12 @@
 #include <QScrollArea>
 #include <QSizePolicy>
 #include <QSpinBox>
+#include <QStyle>
 #include <QToolButton>
 #include <QUuid>
 #include <QVBoxLayout>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <memory>
@@ -121,6 +123,38 @@ QToolButton *makeIconToolButton(const QString &text, const QString &tooltip, int
 	btn->setFixedSize(size, size);
 	return btn;
 }
+
+class ElidedLabel final : public QLabel
+{
+public:
+	explicit ElidedLabel(QWidget *parent = nullptr)
+		: QLabel(parent)
+	{
+		setMinimumWidth(0);
+		setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+		setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+	}
+
+	QSize sizeHint() const override
+	{
+		const QSize s = QLabel::sizeHint();
+		return {s.width(), std::max(s.height(), 20)};
+	}
+
+	QSize minimumSizeHint() const override
+	{
+		return {0, sizeHint().height()};
+	}
+
+protected:
+	void paintEvent(QPaintEvent *) override
+	{
+		QPainter p(this);
+		const QRect r = contentsRect();
+		const QString elided = fontMetrics().elidedText(text(), Qt::ElideRight, r.width());
+		style()->drawItemText(&p, r, static_cast<int>(alignment()), palette(), isEnabled(), elided, foregroundRole());
+	}
+};
 
 } // namespace
 
@@ -494,7 +528,7 @@ void DetailsPanel::rebuildUi()
 
 		auto *outDirEdit = new QLineEdit(m_model->document().outputDirectory, outRow);
 		outDirEdit->setMinimumWidth(0);
-		outDirEdit->setPlaceholderText(QStringLiteral("Same as .ugraph (or logic_graphs)"));
+		outDirEdit->setPlaceholderText(QStringLiteral("Auto (next to .ugraph)"));
 		auto *browseOutBtn = makeIconToolButton(
 			QStringLiteral("..."),
 			QStringLiteral("Choose C# output folder inside project data/"),
@@ -536,8 +570,7 @@ void DetailsPanel::rebuildUi()
 			applyClass();
 		});
 
-		auto *statusLbl = new QLabel(content);
-		statusLbl->setWordWrap(true);
+		auto *statusLbl = new ElidedLabel(content);
 		const Unigine::PropertyPtr compiledProp = UnigineBridge::findCompiledComponentProperty(
 			m_model->document().className,
 			QString(),
@@ -546,13 +579,18 @@ void DetailsPanel::rebuildUi()
 		{
 			const QString propName = QString::fromUtf8(compiledProp->getName() ? compiledProp->getName() : "");
 			const QString propGuid = QString::fromUtf8(compiledProp->getGUID().makeString().get());
-			statusLbl->setText(QStringLiteral("Ready (%1)").arg(propName.isEmpty() ? m_model->document().className : propName));
-			statusLbl->setToolTip(QStringLiteral("UNIGINE Property GUID: %1").arg(propGuid));
-			statusLbl->setStyleSheet(QStringLiteral("QLabel { color: #93D73B; font-size: 11px; }"));
+			const QString resolvedPropName = propName.isEmpty() ? m_model->document().className : propName;
+			if (resolvedPropName.compare(m_model->document().className.trimmed(), Qt::CaseInsensitive) == 0)
+				statusLbl->setText(QStringLiteral("Compiled (Ready)"));
+			else
+				statusLbl->setText(QStringLiteral("Ready (%1)").arg(resolvedPropName));
+			statusLbl->setToolTip(QStringLiteral("Component: %1\nUNIGINE Property GUID: %2").arg(resolvedPropName, propGuid));
+			statusLbl->setProperty("lgRole", QStringLiteral("statusReady"));
 		}
 		else
 		{
-			statusLbl->setText(QStringLiteral("Not compiled yet (F7 / Compile)"));
+			statusLbl->setText(QStringLiteral("Not compiled (F7)"));
+			statusLbl->setToolTip(QStringLiteral("Press F7 or click Compile to generate the C# component"));
 			statusLbl->setProperty("lgRole", QStringLiteral("muted"));
 		}
 
@@ -983,12 +1021,16 @@ void DetailsPanel::rebuildUi()
 		{
 			auto *catLbl = new QLabel(desc->category, content);
 			catLbl->setProperty("lgRole", QStringLiteral("muted"));
+			catLbl->setMinimumWidth(0);
+			catLbl->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Minimum);
 			catLbl->setWordWrap(true);
 			root->addWidget(catLbl);
 
 			if (!desc->tooltip.isEmpty())
 			{
 				auto *tipLbl = new QLabel(desc->tooltip, content);
+				tipLbl->setMinimumWidth(0);
+				tipLbl->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Minimum);
 				tipLbl->setWordWrap(true);
 				root->addWidget(tipLbl);
 			}

@@ -146,6 +146,11 @@ QLabel[lgRole="muted"] {
 	color: #9a9da3;
 	font-size: 10px;
 }
+QLabel[lgRole="statusReady"] {
+	color: #93D73B;
+	font-size: 11px;
+	font-weight: 600;
+}
 QLabel[lgRole="status"] {
 	color: #c2c5cc;
 	font-size: 11px;
@@ -163,6 +168,19 @@ QToolButton[lgCompact="true"] {
 QToolButton[lgIconBtn="true"] {
 	min-width: 0px;
 	min-height: 0px;
+	padding: 0px;
+}
+QToolButton[lgMenuBtn="true"] {
+	min-width: 0px;
+	min-height: 0px;
+	padding: 2px 18px 2px 8px;
+}
+QToolButton[lgMenuBtn="true"]::menu-indicator {
+	subcontrol-origin: padding;
+	subcontrol-position: right center;
+	right: 5px;
+	top: 1px;
+	margin: 0px;
 	padding: 0px;
 }
 )");

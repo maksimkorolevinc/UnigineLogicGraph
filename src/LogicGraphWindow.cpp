@@ -268,7 +268,8 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	fileBtn->setText(QStringLiteral("File"));
 	fileBtn->setPopupMode(QToolButton::InstantPopup);
 	fileBtn->setAutoRaise(true);
-	fileBtn->setProperty("lgCompact", true);
+	fileBtn->setToolButtonStyle(Qt::ToolButtonTextOnly);
+	fileBtn->setProperty("lgMenuBtn", true);
 	auto *fileMenu = new QMenu(fileBtn);
 	fileMenu->addAction(QStringLiteral("New Empty Graph"), this, &LogicGraphWindow::onNewGraph);
 	fileMenu->addAction(QStringLiteral("New Blueprint Asset..."), this, &LogicGraphWindow::onCreateNewGraphAsset);
@@ -306,7 +307,8 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	viewBtn->setText(QStringLiteral("View"));
 	viewBtn->setPopupMode(QToolButton::InstantPopup);
 	viewBtn->setAutoRaise(true);
-	viewBtn->setProperty("lgCompact", true);
+	viewBtn->setToolButtonStyle(Qt::ToolButtonTextOnly);
+	viewBtn->setProperty("lgMenuBtn", true);
 	auto *viewMenu = new QMenu(viewBtn);
 	QAction *leftToggle = viewMenu->addAction(QStringLiteral("Left Panel"));
 	leftToggle->setCheckable(true);
@@ -333,7 +335,8 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	toolsBtn->setText(QStringLiteral("Tools"));
 	toolsBtn->setPopupMode(QToolButton::InstantPopup);
 	toolsBtn->setAutoRaise(true);
-	toolsBtn->setProperty("lgCompact", true);
+	toolsBtn->setToolButtonStyle(Qt::ToolButtonTextOnly);
+	toolsBtn->setProperty("lgMenuBtn", true);
 	auto *toolsMenu = new QMenu(toolsBtn);
 	toolsMenu->addAction(QStringLiteral("Add Comment Box (C)"), this, &LogicGraphWindow::onAddCommentBox);
 	toolsMenu->addSeparator();
