@@ -1,0 +1,338 @@
+#include "codegen/CSharpComponentBackend.h"
+#include "core/BlueprintGraph.h"
+#include "core/CoreNodes.h"
+#include "core/NodeCatalog.h"
+#include "core/TypeSystem.h"
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QTextStream>
+
+#include <algorithm>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+
+namespace
+{
+
+using namespace LogicGraph::Core;
+using namespace LogicGraph::Codegen;
+
+void check(bool cond, const char *expr, int line)
+{
+	if (!cond)
+	{
+		throw std::runtime_error(
+			std::string("Check failed at line ") + std::to_string(line) + ": " + expr);
+	}
+}
+
+#define LG_CHECK(expr) check(static_cast<bool>(expr), #expr, __LINE__)
+
+void testTypeSystem()
+{
+	const TypeRegistry types = TypeRegistry::createDefault();
+
+	// Exec is strictly isolated from data types (even core.any)
+	LG_CHECK(types.canConnect(QStringLiteral("core.exec"), QStringLiteral("core.exec")));
+	LG_CHECK(!types.canConnect(QStringLiteral("core.exec"), QStringLiteral("core.any")));
+	LG_CHECK(!types.canConnect(QStringLiteral("core.float"), QStringLiteral("core.exec")));
+
+	// Subtyping and coercions
+	LG_CHECK(types.isSubtypeOf(QStringLiteral("unigine.object"), QStringLiteral("unigine.node")));
+	LG_CHECK(types.canConnect(QStringLiteral("unigine.object"), QStringLiteral("unigine.node")));
+	LG_CHECK(!types.canConnect(QStringLiteral("unigine.node"), QStringLiteral("unigine.object")));
+
+	LG_CHECK(types.canConnect(QStringLiteral("core.int"), QStringLiteral("core.float")));
+	LG_CHECK(types.canConnect(QStringLiteral("core.float"), QStringLiteral("core.string")));
+	LG_CHECK(!types.canConnect(QStringLiteral("core.bool"), QStringLiteral("unigine.vec3")));
+
+	LG_CHECK(types.formatCoercionCSharp(QStringLiteral("core.int"), QStringLiteral("core.float"), QStringLiteral("idx"))
+		== QStringLiteral("(float)(idx)"));
+	LG_CHECK(types.formatCoercionCSharp(QStringLiteral("core.float"), QStringLiteral("core.string"), QStringLiteral("spd"))
+		.contains(QStringLiteral("InvariantCulture")));
+
+	// Literal formatting
+	LG_CHECK(types.formatLiteralCSharp(QStringLiteral("core.bool"), true) == QStringLiteral("true"));
+	LG_CHECK(types.formatLiteralCSharp(QStringLiteral("core.float"), 3) == QStringLiteral("3.0f"));
+	LG_CHECK(types.formatLiteralCSharp(QStringLiteral("core.double"), 5) == QStringLiteral("5.0"));
+	LG_CHECK(types.formatLiteralCSharp(QStringLiteral("core.string"), QStringLiteral("hi \"world\"\n"))
+		== QStringLiteral("\"hi \\\"world\\\"\\n\""));
+	LG_CHECK(types.formatLiteralCSharp(QStringLiteral("unigine.vec3"), QJsonArray{0, 1.5, -2})
+		== QStringLiteral("new Vec3(0.0, 1.5, -2.0)"));
+	LG_CHECK(types.formatLiteralCSharp(QStringLiteral("unigine.input_key"), QStringLiteral("SPACE"))
+		== QStringLiteral("Input.KEY.SPACE"));
+}
+
+void testNodeCatalogRoundTripAndSearch()
+{
+	const TypeRegistry types = TypeRegistry::createDefault();
+	NodeCatalog catalog;
+	registerCoreNodes(catalog);
+
+	const size_t coreCount = catalog.allNodes().size();
+	LG_CHECK(coreCount >= 40);
+
+	// Register an external declarative node via JSON (same pipeline as API indexer)
+	QJsonObject extPinIn;
+	extPinIn[QStringLiteral("id")] = QStringLiteral("node");
+	extPinIn[QStringLiteral("displayName")] = QStringLiteral("Target");
+	extPinIn[QStringLiteral("direction")] = QStringLiteral("in");
+	extPinIn[QStringLiteral("kind")] = QStringLiteral("data");
+	extPinIn[QStringLiteral("typeId")] = QStringLiteral("unigine.node");
+
+	QJsonObject extNode;
+	extNode[QStringLiteral("id")] = QStringLiteral("ext.custom.touch_node");
+	extNode[QStringLiteral("title")] = QStringLiteral("Touch Custom Node");
+	extNode[QStringLiteral("category")] = QStringLiteral("Custom");
+	extNode[QStringLiteral("isPure")] = false;
+	extNode[QStringLiteral("pins")] = QJsonArray{
+		QJsonObject{{QStringLiteral("id"), QStringLiteral("exec")}, {QStringLiteral("direction"), QStringLiteral("in")}, {QStringLiteral("kind"), QStringLiteral("exec")}, {QStringLiteral("typeId"), QStringLiteral("core.exec")}},
+		extPinIn,
+		QJsonObject{{QStringLiteral("id"), QStringLiteral("exec")}, {QStringLiteral("direction"), QStringLiteral("out")}, {QStringLiteral("kind"), QStringLiteral("exec")}, {QStringLiteral("typeId"), QStringLiteral("core.exec")}}
+	};
+	extNode[QStringLiteral("binding")] = QJsonObject{
+		{QStringLiteral("kind"), QStringLiteral("stmt")},
+		{QStringLiteral("templateText"), QStringLiteral("Log.MessageLine(({node}).Name);")}
+	};
+
+	QJsonObject catalogPatch;
+	catalogPatch[QStringLiteral("nodes")] = QJsonArray{extNode};
+	QString err;
+	LG_CHECK(catalog.loadFromJson(catalogPatch, &err));
+
+	const QJsonObject exported = catalog.saveToJson();
+	NodeCatalog reloaded;
+	LG_CHECK(reloaded.loadFromJson(exported, &err));
+	LG_CHECK(reloaded.allNodes().size() == coreCount + 1);
+	LG_CHECK(reloaded.findNode(QStringLiteral("ext.custom.touch_node")) != nullptr);
+
+	// Type-filtered search: dragging from unigine.vec3 output should include Break Vec3 / World Translate
+	const auto vecMatches = reloaded.searchNodes(QString(), &types, QStringLiteral("unigine.vec3"), {});
+	const bool hasBreakVec3 = std::any_of(vecMatches.begin(), vecMatches.end(), [](const NodeDescriptor *d) {
+		return d->id == QStringLiteral("core.vec3.break");
+	});
+	const bool hasAddFloat = std::any_of(vecMatches.begin(), vecMatches.end(), [](const NodeDescriptor *d) {
+		return d->id == QStringLiteral("core.math.add_float");
+	});
+	LG_CHECK(hasBreakVec3);
+	LG_CHECK(!hasAddFloat);
+}
+
+BlueprintDocument buildSampleBlueprintMover()
+{
+	BlueprintDocument doc;
+	doc.className = QStringLiteral("SampleBlueprintMover");
+	doc.variables = {
+		{QStringLiteral("var_speed"), QStringLiteral("speed"), QStringLiteral("core.float"), 3.5, true, QStringLiteral("Movement"), QStringLiteral("Units per second")},
+		{QStringLiteral("var_active"), QStringLiteral("isActive"), QStringLiteral("core.bool"), true, true, QStringLiteral("Movement"), QString()},
+		{QStringLiteral("var_axis"), QStringLiteral("moveAxis"), QStringLiteral("unigine.vec3"), QJsonArray{0.0, 1.0, 0.0}, true, QStringLiteral("Movement"), QString()},
+		{QStringLiteral("var_pulses"), QStringLiteral("pulseCount"), QStringLiteral("core.int"), 3, true, QStringLiteral("Effects"), QString()}
+	};
+
+	FunctionGraph &g = doc.eventGraph();
+
+	// Event Init -> DoOnce -> ForLoop (0..pulseCount-1) -> Log("Pulse " + index)
+	const quint64 nInit = g.addNode(QStringLiteral("core.event.init"), QPointF(0, 0));
+	const quint64 nDoOnce = g.addNode(QStringLiteral("core.flow.do_once"), QPointF(240, 0));
+	const quint64 nFor = g.addNode(QStringLiteral("core.flow.for_loop"), QPointF(480, 0));
+	const quint64 nGetPulses = g.addNode(QStringLiteral("core.var.get"), QPointF(240, 140), {{QStringLiteral("variableId"), QStringLiteral("var_pulses")}});
+	const quint64 nSubOne = g.addNode(QStringLiteral("core.math.sub_int"), QPointF(360, 140));
+	if (auto *subNode = g.findNode(nSubOne))
+		subNode->pinDefaultValues.insert(QStringLiteral("b"), 1);
+
+	const quint64 nConcat = g.addNode(QStringLiteral("core.string.concat"), QPointF(720, 120));
+	if (auto *concatNode = g.findNode(nConcat))
+	{
+		concatNode->pinDefaultValues.insert(QStringLiteral("a"), QStringLiteral("Pulse #"));
+		concatNode->pinDefaultValues.insert(QStringLiteral("separator"), QStringLiteral(""));
+	}
+	const quint64 nLogPulse = g.addNode(QStringLiteral("unigine.debug.log_message"), QPointF(940, 0));
+	const quint64 nLogInitDone = g.addNode(QStringLiteral("unigine.debug.log_message"), QPointF(720, -100));
+	if (auto *doneLog = g.findNode(nLogInitDone))
+		doneLog->pinDefaultValues.insert(QStringLiteral("message"), QStringLiteral("Init loop finished"));
+
+	g.addWire(nInit, QStringLiteral("exec"), nDoOnce, QStringLiteral("exec"));
+	g.addWire(nDoOnce, QStringLiteral("completed"), nFor, QStringLiteral("exec"));
+	g.addWire(nGetPulses, QStringLiteral("value"), nSubOne, QStringLiteral("a"));
+	g.addWire(nSubOne, QStringLiteral("result"), nFor, QStringLiteral("last"));
+	g.addWire(nFor, QStringLiteral("body"), nLogPulse, QStringLiteral("exec"));
+	g.addWire(nFor, QStringLiteral("index"), nConcat, QStringLiteral("b")); // int -> string auto-coercion!
+	g.addWire(nConcat, QStringLiteral("result"), nLogPulse, QStringLiteral("message"));
+	g.addWire(nFor, QStringLiteral("completed"), nLogInitDone, QStringLiteral("exec"));
+
+	// Event Update -> Sequence
+	//   Then 0 -> Branch(isActive)
+	//               True  -> WorldTranslate(moveAxis * (speed * Game.IFps)) -> MergeLog
+	//               False -> FlipFlop -> MergeLog (diamond reconvergence!)
+	//   Then 1 -> Branch(IsKeyPressed(R)) -> DoOnce.Reset
+	const quint64 nUpdate = g.addNode(QStringLiteral("core.event.update"), QPointF(0, 320));
+	const quint64 nSeq = g.addNode(QStringLiteral("core.flow.sequence"), QPointF(240, 320));
+	const quint64 nBranchActive = g.addNode(QStringLiteral("core.flow.branch"), QPointF(480, 260));
+	const quint64 nGetActive = g.addNode(QStringLiteral("core.var.get"), QPointF(240, 420), {{QStringLiteral("variableId"), QStringLiteral("var_active")}});
+	const quint64 nGetSpeed = g.addNode(QStringLiteral("core.var.get"), QPointF(240, 500), {{QStringLiteral("variableId"), QStringLiteral("var_speed")}});
+	const quint64 nIfps = g.addNode(QStringLiteral("unigine.game.ifps"), QPointF(240, 580));
+	const quint64 nMulStep = g.addNode(QStringLiteral("core.math.mul_float"), QPointF(460, 540));
+	const quint64 nGetAxis = g.addNode(QStringLiteral("core.var.get"), QPointF(460, 640), {{QStringLiteral("variableId"), QStringLiteral("var_axis")}});
+	const quint64 nScaleVec = g.addNode(QStringLiteral("core.vec3.scale"), QPointF(680, 580));
+	const quint64 nTranslate = g.addNode(QStringLiteral("unigine.node.world_translate"), QPointF(760, 220));
+	const quint64 nFlipFlop = g.addNode(QStringLiteral("core.flow.flip_flop"), QPointF(760, 360));
+	const quint64 nLogFlipA = g.addNode(QStringLiteral("unigine.debug.log_message"), QPointF(920, 360));
+	if (auto *flipALog = g.findNode(nLogFlipA))
+		flipALog->pinDefaultValues.insert(QStringLiteral("message"), QStringLiteral("Idle Flip A"));
+	const quint64 nLogTick = g.addNode(QStringLiteral("unigine.debug.log_message"), QPointF(1120, 280));
+	if (auto *tickLog = g.findNode(nLogTick))
+		tickLog->pinDefaultValues.insert(QStringLiteral("message"), QStringLiteral("Tick complete"));
+
+	const quint64 nKeyR = g.addNode(QStringLiteral("unigine.input.is_key_pressed"), QPointF(240, 720));
+	if (auto *keyNode = g.findNode(nKeyR))
+		keyNode->pinDefaultValues.insert(QStringLiteral("key"), QStringLiteral("R"));
+	const quint64 nBranchReset = g.addNode(QStringLiteral("core.flow.branch"), QPointF(480, 720));
+
+	g.addWire(nUpdate, QStringLiteral("exec"), nSeq, QStringLiteral("exec"));
+	g.addWire(nSeq, QStringLiteral("then_0"), nBranchActive, QStringLiteral("exec"));
+	g.addWire(nSeq, QStringLiteral("then_1"), nBranchReset, QStringLiteral("exec"));
+
+	g.addWire(nGetActive, QStringLiteral("value"), nBranchActive, QStringLiteral("condition"));
+	g.addWire(nBranchActive, QStringLiteral("true"), nTranslate, QStringLiteral("exec"));
+	g.addWire(nGetSpeed, QStringLiteral("value"), nMulStep, QStringLiteral("a"));
+	g.addWire(nIfps, QStringLiteral("ifps"), nMulStep, QStringLiteral("b"));
+	g.addWire(nGetAxis, QStringLiteral("value"), nScaleVec, QStringLiteral("vec"));
+	g.addWire(nMulStep, QStringLiteral("result"), nScaleVec, QStringLiteral("scale"));
+	g.addWire(nScaleVec, QStringLiteral("result"), nTranslate, QStringLiteral("delta"));
+
+	g.addWire(nBranchActive, QStringLiteral("false"), nFlipFlop, QStringLiteral("exec"));
+	g.addWire(nTranslate, QStringLiteral("exec"), nLogTick, QStringLiteral("exec"));
+	g.addWire(nFlipFlop, QStringLiteral("a"), nLogFlipA, QStringLiteral("exec"));
+	g.addWire(nLogFlipA, QStringLiteral("exec"), nLogTick, QStringLiteral("exec"));
+	g.addWire(nFlipFlop, QStringLiteral("b"), nLogTick, QStringLiteral("exec"));
+
+	g.addWire(nKeyR, QStringLiteral("pressed"), nBranchReset, QStringLiteral("condition"));
+	g.addWire(nBranchReset, QStringLiteral("true"), nDoOnce, QStringLiteral("reset"));
+
+	g.comments.push_back(CommentBox{1000, QStringLiteral("Movement & Reset"), QPointF(-20, -140), QSizeF(1200, 960), QStringLiteral("#2E3440")});
+	return doc;
+}
+
+void testDocumentJsonRoundTrip()
+{
+	const BlueprintDocument original = buildSampleBlueprintMover();
+	const QJsonObject json = original.toJson();
+	QString err;
+	const auto parsed = BlueprintDocument::fromJson(json, &err);
+	LG_CHECK(parsed.has_value());
+	LG_CHECK(parsed->className == original.className);
+	LG_CHECK(parsed->variables.size() == original.variables.size());
+	LG_CHECK(parsed->eventGraph().nodes.size() == original.eventGraph().nodes.size());
+	LG_CHECK(parsed->eventGraph().wires.size() == original.eventGraph().wires.size());
+	LG_CHECK(parsed->eventGraph().comments.size() == 1);
+}
+
+void testPureCycleDetection()
+{
+	const TypeRegistry types = TypeRegistry::createDefault();
+	NodeCatalog catalog;
+	registerCoreNodes(catalog);
+
+	BlueprintDocument doc;
+	doc.className = QStringLiteral("CycleTestComponent");
+	FunctionGraph &g = doc.eventGraph();
+	const quint64 nUpdate = g.addNode(QStringLiteral("core.event.update"));
+	const quint64 nAdd1 = g.addNode(QStringLiteral("core.math.add_float"));
+	const quint64 nAdd2 = g.addNode(QStringLiteral("core.math.add_float"));
+	const quint64 nToStr = g.addNode(QStringLiteral("core.string.to_string"));
+	const quint64 nLog = g.addNode(QStringLiteral("unigine.debug.log_message"));
+
+	g.addWire(nUpdate, QStringLiteral("exec"), nLog, QStringLiteral("exec"));
+	g.addWire(nAdd1, QStringLiteral("result"), nAdd2, QStringLiteral("a"));
+	g.addWire(nAdd2, QStringLiteral("result"), nAdd1, QStringLiteral("a")); // cycle!
+	g.addWire(nAdd2, QStringLiteral("result"), nToStr, QStringLiteral("value"));
+	g.addWire(nToStr, QStringLiteral("result"), nLog, QStringLiteral("message"));
+
+	const CSharpComponentBackend backend;
+	const CompileResult res = backend.compile(doc, types, catalog);
+	LG_CHECK(!res.ok);
+	const bool hasCycleDiag = std::any_of(res.diagnostics.begin(), res.diagnostics.end(), [](const CompileDiagnostic &d) {
+		return d.severity == DiagnosticSeverity::Error && d.message.contains(QStringLiteral("Cycle"), Qt::CaseInsensitive);
+	});
+	LG_CHECK(hasCycleDiag);
+}
+
+QString testEndToEndCompile()
+{
+	const TypeRegistry types = TypeRegistry::createDefault();
+	NodeCatalog catalog;
+	registerCoreNodes(catalog);
+
+	const BlueprintDocument doc = buildSampleBlueprintMover();
+	const CSharpComponentBackend backend;
+	const CompileResult res = backend.compile(doc, types, catalog);
+
+	if (!res.ok)
+	{
+		for (const CompileDiagnostic &d : res.diagnostics)
+			std::cerr << "CompileDiagnostic: " << d.message.toStdString() << "\n";
+	}
+	LG_CHECK(res.ok);
+	LG_CHECK(res.fileName == QStringLiteral("SampleBlueprintMover.cs"));
+	LG_CHECK(res.generatedCode.contains(QStringLiteral("public partial class SampleBlueprintMover : Component")));
+	LG_CHECK(res.generatedCode.contains(QStringLiteral("[ShowInEditor]")));
+	LG_CHECK(res.generatedCode.contains(QStringLiteral("private void Init()")));
+	LG_CHECK(res.generatedCode.contains(QStringLiteral("private void Update()")));
+	LG_CHECK(res.generatedCode.contains(QStringLiteral("WorldTranslate(")));
+	// Diamond reconvergence: "Tick complete" must be emitted ONCE after if/else, not duplicated inside both branches
+	LG_CHECK(res.generatedCode.count(QStringLiteral("Tick complete")) == 1);
+	LG_CHECK(res.generatedCode.count(QStringLiteral("private bool _doOnce_")) == 1);
+	LG_CHECK(res.generatedCode.contains(QStringLiteral("Idle Flip A")));
+
+	return res.generatedCode;
+}
+
+} // namespace
+
+int main(int argc, char *argv[])
+{
+	QString emitPath;
+	for (int i = 1; i + 1 < argc; ++i)
+	{
+		if (QString::fromLocal8Bit(argv[i]) == QStringLiteral("--emit-cs"))
+			emitPath = QString::fromLocal8Bit(argv[i + 1]);
+	}
+
+	try
+	{
+		testTypeSystem();
+		testNodeCatalogRoundTripAndSearch();
+		testDocumentJsonRoundTrip();
+		testPureCycleDetection();
+		const QString generatedCs = testEndToEndCompile();
+
+		if (!emitPath.isEmpty())
+		{
+			const QFileInfo fi(emitPath);
+			QDir().mkpath(fi.absolutePath());
+			QFile outFile(emitPath);
+			if (!outFile.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text))
+			{
+				std::cerr << "Failed to open --emit-cs path: " << emitPath.toStdString()
+					<< " (" << outFile.errorString().toStdString() << ")\n";
+				return 2;
+			}
+			QTextStream ts(&outFile);
+			ts.setEncoding(QStringConverter::Utf8);
+			ts << generatedCs;
+		}
+
+		std::cout << "All 5 LogicGraphCoreTests passed.\n";
+		return 0;
+	}
+	catch (const std::exception &ex)
+	{
+		std::cerr << "TEST FAILURE: " << ex.what() << "\n";
+		return 1;
+	}
+}

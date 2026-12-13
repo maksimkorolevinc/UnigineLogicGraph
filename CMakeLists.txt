@@ -100,6 +100,31 @@ set(USE_QT6 ON CACHE BOOL "" FORCE)
 add_subdirectory(third_party/nodeeditor)
 set_target_properties(QtNodes PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
+set(CORE_SOURCES
+	src/core/TypeSystem.h
+	src/core/TypeSystem.cpp
+	src/core/NodeCatalog.h
+	src/core/NodeCatalog.cpp
+	src/core/CoreNodes.h
+	src/core/CoreNodes.cpp
+	src/core/BlueprintGraph.h
+	src/core/BlueprintGraph.cpp
+	src/codegen/ICodegenBackend.h
+	src/codegen/CSharpComponentBackend.h
+	src/codegen/CSharpComponentBackend.cpp
+)
+
+add_library(LogicGraphCore STATIC ${CORE_SOURCES})
+set_target_properties(LogicGraphCore PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_include_directories(LogicGraphCore PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(LogicGraphCore PUBLIC Qt6::Core)
+
+add_executable(LogicGraphCoreTests tests/CoreAndCompilerTests.cpp)
+set_target_properties(LogicGraphCoreTests PROPERTIES
+	RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/tests"
+)
+target_link_libraries(LogicGraphCoreTests PRIVATE LogicGraphCore Qt6::Core)
+
 set(PLUGIN_SOURCES
 	src/LogicGraphPlugin.h
 	src/LogicGraphPlugin.cpp
@@ -166,10 +191,14 @@ target_link_libraries(CustomLogicGraph_editorplugin PRIVATE
 )
 
 if(MSVC)
+	target_compile_options(LogicGraphCore PRIVATE /W4 /utf-8 /EHsc)
+	target_compile_options(LogicGraphCoreTests PRIVATE /W4 /utf-8 /EHsc)
 	target_compile_options(CustomLogicGraph_editorplugin PRIVATE /W4 /utf-8 /EHsc)
 	if(MSVC_VERSION GREATER_EQUAL 1950)
 		set(_qt65_msvc_compat "${CMAKE_CURRENT_SOURCE_DIR}/cmake/Qt65MsvcCompat.h")
 		target_compile_options(QtNodes PRIVATE "/FI${_qt65_msvc_compat}")
+		target_compile_options(LogicGraphCore PRIVATE "/FI${_qt65_msvc_compat}")
+		target_compile_options(LogicGraphCoreTests PRIVATE "/FI${_qt65_msvc_compat}")
 		target_compile_options(CustomLogicGraph_editorplugin PRIVATE "/FI${_qt65_msvc_compat}")
 	endif()
 	# Strip unreferenced imports (such as Qt6OpenGL which QtNodes includes as a header only)
