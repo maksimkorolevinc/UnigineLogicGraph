@@ -1,6 +1,7 @@
 #include "BlueprintGraphicsScene.h"
 #include "BlueprintGraphModel.h"
 #include "BlueprintPainters.h"
+#include "CommentBoxGraphicsItem.h"
 
 #include <QtNodes/UndoCommands>
 
@@ -97,6 +98,99 @@ BlueprintGraphicsScene::BlueprintGraphicsScene(BlueprintGraphModel &graphModel, 
 	setNodePainter(std::make_unique<BlueprintNodePainter>());
 	setConnectionPainter(std::make_unique<BlueprintConnectionPainter>());
 	setGroupingEnabled(true);
+
+	connect(&m_bpModel, &QtNodes::AbstractGraphModel::modelReset, this, &BlueprintGraphicsScene::onAfterModelReset);
+	connect(&m_bpModel, &BlueprintGraphModel::commentsChanged, this, &BlueprintGraphicsScene::syncCommentBoxes);
+	connect(&m_bpModel, &BlueprintGraphModel::commentBoxUpdated, this, [this](quint64 commentId) {
+		if (auto *item = m_commentItems.value(commentId).data())
+			item->syncFromModel();
+	});
+
+	syncCommentBoxes();
+}
+
+void BlueprintGraphicsScene::onAfterModelReset()
+{
+	// QGraphicsScene::clear() already destroyed scene items during BasicGraphicsScene::onModelReset
+	m_commentItems.clear();
+	syncCommentBoxes();
+}
+
+void BlueprintGraphicsScene::syncCommentBoxes()
+{
+	const auto &comments = m_bpModel.activeGraph().comments;
+	QSet<quint64> validIds;
+	for (const Core::CommentBox &c : comments)
+		validIds.insert(c.id);
+
+	for (auto it = m_commentItems.begin(); it != m_commentItems.end();)
+	{
+		if (!validIds.contains(it.key()) || it.value().isNull())
+		{
+			if (CommentBoxGraphicsItem *item = it.value().data())
+			{
+				removeItem(item);
+				delete item;
+			}
+			it = m_commentItems.erase(it);
+		}
+		else
+		{
+			++it;
+		}
+	}
+
+	for (const Core::CommentBox &c : comments)
+	{
+		if (auto *existing = m_commentItems.value(c.id).data())
+		{
+			existing->syncFromModel();
+			continue;
+		}
+		auto *item = new CommentBoxGraphicsItem(m_bpModel, c.id);
+		connect(item, &CommentBoxGraphicsItem::commentSelected, this, &BlueprintGraphicsScene::commentBoxSelected);
+		addItem(item);
+		m_commentItems.insert(c.id, item);
+	}
+}
+
+std::vector<quint64> BlueprintGraphicsScene::selectedCommentIds() const
+{
+	std::vector<quint64> ids;
+	for (auto it = m_commentItems.cbegin(); it != m_commentItems.cend(); ++it)
+	{
+		if (const CommentBoxGraphicsItem *item = it.value().data(); item && item->isSelected())
+			ids.push_back(it.key());
+	}
+	return ids;
+}
+
+void BlueprintGraphicsScene::selectCommentBox(quint64 commentId)
+{
+	clearSelection();
+	if (auto *item = m_commentItems.value(commentId).data())
+		item->setSelected(true);
+}
+
+void BlueprintGraphicsScene::deleteSelectedCommentBoxes()
+{
+	const auto ids = selectedCommentIds();
+	for (quint64 id : ids)
+		m_bpModel.removeCommentBox(id);
+}
+
+void BlueprintGraphicsScene::keyPressEvent(QKeyEvent *event)
+{
+	if (event && (event->key() == Qt::Key_Delete || event->key() == Qt::Key_Backspace))
+	{
+		if (!selectedCommentIds().empty())
+		{
+			deleteSelectedCommentBoxes();
+			event->accept();
+			return;
+		}
+	}
+	QtNodes::BasicGraphicsScene::keyPressEvent(event);
 }
 
 QMenu *BlueprintGraphicsScene::createSceneMenu(QPointF const scenePos)

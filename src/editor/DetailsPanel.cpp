@@ -53,6 +53,11 @@ DetailsPanel::DetailsPanel(BlueprintGraphModel *model, QWidget *parent)
 	{
 		connect(m_model, &BlueprintGraphModel::variablesChanged, this, &DetailsPanel::refresh);
 		connect(m_model, &BlueprintGraphModel::graphsChanged, this, &DetailsPanel::refresh);
+		connect(m_model, &BlueprintGraphModel::commentsChanged, this, &DetailsPanel::refresh);
+		connect(m_model, &BlueprintGraphModel::commentBoxUpdated, this, [this](quint64 id) {
+			if (m_mode == Mode::CommentBox && m_commentId == id)
+				refresh();
+		});
 		connect(m_model, &BlueprintGraphModel::documentMetaChanged, this, &DetailsPanel::refresh);
 		connect(m_model, &QtNodes::AbstractGraphModel::nodeDeleted, this, [this](QtNodes::NodeId id) {
 			if (m_mode == Mode::Node && m_nodeId == id)
@@ -113,6 +118,24 @@ void DetailsPanel::inspectFunction(const QString &graphId)
 		m_functionGraphId = fg->id;
 		m_nodeId = QtNodes::InvalidNodeId;
 		m_variableId.clear();
+		m_commentId = 0;
+		rebuildUi();
+	}
+	else
+	{
+		inspectClassSettings();
+	}
+}
+
+void DetailsPanel::inspectCommentBox(quint64 commentId)
+{
+	if (m_model && m_model->findCommentBox(commentId) != nullptr)
+	{
+		m_mode = Mode::CommentBox;
+		m_commentId = commentId;
+		m_nodeId = QtNodes::InvalidNodeId;
+		m_variableId.clear();
+		m_functionGraphId.clear();
 		rebuildUi();
 	}
 	else
@@ -127,6 +150,7 @@ void DetailsPanel::inspectClassSettings()
 	m_nodeId = QtNodes::InvalidNodeId;
 	m_variableId.clear();
 	m_functionGraphId.clear();
+	m_commentId = 0;
 	rebuildUi();
 }
 
@@ -591,6 +615,94 @@ void DetailsPanel::rebuildUi()
 
 		addParamSection(QStringLiteral("Inputs"), false, fg->inputs);
 		addParamSection(QStringLiteral("Outputs"), true, fg->outputs);
+	}
+	else if (m_mode == Mode::CommentBox)
+	{
+		const Core::CommentBox *box = m_model->findCommentBox(m_commentId);
+		if (!box)
+		{
+			m_mode = Mode::ClassSettings;
+			rebuildUi();
+			return;
+		}
+
+		const Core::CommentBox copy = *box;
+		root->addWidget(makeSectionHeader(QStringLiteral("Comment Box"), content));
+		auto *form = new QFormLayout();
+		form->setSpacing(6);
+
+		auto *titleEdit = new QLineEdit(copy.title, content);
+		auto *colorEdit = new QLineEdit(copy.colorHex, content);
+		auto *wSpin = new QDoubleSpinBox(content);
+		wSpin->setRange(160.0, 4000.0);
+		wSpin->setDecimals(0);
+		wSpin->setSingleStep(20.0);
+		wSpin->setValue(copy.size.width());
+
+		auto *hSpin = new QDoubleSpinBox(content);
+		hSpin->setRange(100.0, 4000.0);
+		hSpin->setDecimals(0);
+		hSpin->setSingleStep(20.0);
+		hSpin->setValue(copy.size.height());
+
+		auto commitBox = [this, cid = copy.id, titleEdit, colorEdit, wSpin, hSpin]() {
+			if (!m_model)
+				return;
+			const Core::CommentBox *cur = m_model->findCommentBox(cid);
+			if (!cur)
+				return;
+			const QString col = QColor(colorEdit->text().trimmed()).isValid()
+				? colorEdit->text().trimmed()
+				: cur->colorHex;
+			m_updatingFromUi = true;
+			m_model->updateCommentBox(
+				cid,
+				titleEdit->text(),
+				cur->position,
+				QSizeF(wSpin->value(), hSpin->value()),
+				col);
+			m_updatingFromUi = false;
+		};
+
+		connect(titleEdit, &QLineEdit::editingFinished, this, commitBox);
+		connect(colorEdit, &QLineEdit::editingFinished, this, commitBox);
+		connect(wSpin, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [commitBox](double) { commitBox(); });
+		connect(hSpin, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [commitBox](double) { commitBox(); });
+
+		auto *swatchRow = new QWidget(content);
+		auto *swatchLayout = new QHBoxLayout(swatchRow);
+		swatchLayout->setContentsMargins(0, 0, 0, 0);
+		swatchLayout->setSpacing(4);
+		for (const char *hex : {"#3B4A62", "#2B527A", "#2D6B58", "#4C6B32", "#7D5B24", "#6E3556"})
+		{
+			const QString hexStr = QString::fromLatin1(hex);
+			auto *btn = new QPushButton(swatchRow);
+			btn->setFixedSize(22, 18);
+			btn->setToolTip(hexStr);
+			btn->setStyleSheet(QStringLiteral("QPushButton { background: %1; border: 1px solid #6b7688; border-radius: 3px; }").arg(hexStr));
+			connect(btn, &QPushButton::clicked, this, [colorEdit, hexStr, commitBox]() {
+				colorEdit->setText(hexStr);
+				commitBox();
+			});
+			swatchLayout->addWidget(btn);
+		}
+		swatchLayout->addStretch(1);
+
+		form->addRow(QStringLiteral("Title"), titleEdit);
+		form->addRow(QStringLiteral("Presets"), swatchRow);
+		form->addRow(QStringLiteral("Color Hex"), colorEdit);
+		form->addRow(QStringLiteral("Width"), wSpin);
+		form->addRow(QStringLiteral("Height"), hSpin);
+		root->addLayout(form);
+
+		auto *delBtn = new QPushButton(QStringLiteral("Delete Comment"), content);
+		connect(delBtn, &QPushButton::clicked, this, [this, cid = copy.id]() {
+			if (!m_model)
+				return;
+			m_model->removeCommentBox(cid);
+			inspectClassSettings();
+		});
+		root->addWidget(delBtn);
 	}
 	else if (m_mode == Mode::Node)
 	{

@@ -40,12 +40,14 @@ Q_SIGNALS:
 		QtNodes::PortIndex srcPortIndex,
 		const QPointF &scenePos,
 		const QPoint &globalPos);
+	void connectionDoubleClicked(QtNodes::ConnectionId const &connectionId, const QPointF &scenePos);
 
 protected:
 	void dragEnterEvent(QDragEnterEvent *event) override;
 	void dragMoveEvent(QDragMoveEvent *event) override;
 	void dropEvent(QDropEvent *event) override;
 	void mouseReleaseEvent(QMouseEvent *event) override;
+	void mouseDoubleClickEvent(QMouseEvent *event) override;
 
 private:
 	static bool canAcceptMime(const QMimeData *mime);

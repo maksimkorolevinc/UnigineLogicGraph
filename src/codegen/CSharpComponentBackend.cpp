@@ -484,9 +484,10 @@ private:
 		if (expr.isEmpty())
 			return QStringLiteral("default");
 
-		// Hoist pure node results with multiple consumers into a local variable (skip simple Get Variable and Function Entry)
+		// Hoist pure node results with multiple consumers into a local variable (skip simple Get Variable, Function Entry, and Data Reroute)
 		if (desc->id != QStringLiteral("core.var.get") &&
-			desc->id != QStringLiteral("core.func.entry"))
+			desc->id != QStringLiteral("core.func.entry") &&
+			desc->id != QStringLiteral("core.reroute.data"))
 		{
 			const size_t consumerCount = m_graph.outgoingWires(nodeId, outPinId).size();
 			if (consumerCount > 1)
@@ -986,6 +987,20 @@ void registerDefaultCSharpEmitters(CSharpNodeEmitterRegistry &registry)
 			for (const Core::FunctionParam &p : target->inputs)
 				args << ctx.resolveInput(node.id, p.id);
 			return QStringLiteral("%1(%2)").arg(target->name, args.join(QStringLiteral(", ")));
+		});
+
+	// Reroute nodes (zero-cost passthrough)
+	registry.registerExecEmitter(
+		QStringLiteral("core.reroute.exec"),
+		[](CSharpEmitContext &, const Core::NodeInstance &, const Core::NodeDescriptor &, const QString &, quint64, bool &outContinue) {
+			outContinue = true;
+			return true;
+		});
+
+	registry.registerPureEmitter(
+		QStringLiteral("core.reroute.data"),
+		[](CSharpEmitContext &ctx, const Core::NodeInstance &node, const Core::NodeDescriptor &, const QString &) -> QString {
+			return ctx.resolveInput(node.id, QStringLiteral("in"));
 		});
 }
 

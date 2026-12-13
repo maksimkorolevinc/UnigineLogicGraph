@@ -399,8 +399,78 @@ void BlueprintGraphModel::addConnection(QtNodes::ConnectionId const connectionId
 		toCoreId(connectionId.inNodeId),
 		inPin->id);
 
+	bool specializeOutReroute = false;
+	bool specializeInReroute = false;
+	if (Core::NodeInstance *outNode = activeGraph().findNode(toCoreId(connectionId.outNodeId));
+		outNode && outNode->descriptorId == QStringLiteral("core.reroute.data"))
+	{
+		const QString curT = outNode->properties.value(QStringLiteral("typeId")).toString();
+		const Core::TypeDescriptor *inTd = m_types.findType(inPin->typeId);
+		if ((curT.isEmpty() || curT == QStringLiteral("core.wildcard")) && (!inTd || !inTd->isWildcard))
+		{
+			outNode->properties[QStringLiteral("typeId")] = inPin->typeId;
+			specializeOutReroute = true;
+		}
+	}
+	if (Core::NodeInstance *inNode = activeGraph().findNode(toCoreId(connectionId.inNodeId));
+		inNode && inNode->descriptorId == QStringLiteral("core.reroute.data"))
+	{
+		const QString curT = inNode->properties.value(QStringLiteral("typeId")).toString();
+		const Core::TypeDescriptor *outTd = m_types.findType(outPin->typeId);
+		if ((curT.isEmpty() || curT == QStringLiteral("core.wildcard")) && (!outTd || !outTd->isWildcard))
+		{
+			inNode->properties[QStringLiteral("typeId")] = outPin->typeId;
+			specializeInReroute = true;
+		}
+	}
+
 	Q_EMIT connectionCreated(connectionId);
+	if (specializeOutReroute)
+		Q_EMIT nodeUpdated(connectionId.outNodeId);
 	Q_EMIT nodeUpdated(connectionId.inNodeId);
+	Q_UNUSED(specializeInReroute);
+}
+
+bool BlueprintGraphModel::isRerouteNode(QtNodes::NodeId nodeId) const
+{
+	const Core::NodeInstance *node = activeGraph().findNode(toCoreId(nodeId));
+	return node &&
+		(node->descriptorId == QStringLiteral("core.reroute.exec") ||
+		 node->descriptorId == QStringLiteral("core.reroute.data"));
+}
+
+QtNodes::NodeId BlueprintGraphModel::insertRerouteOnConnection(
+	QtNodes::ConnectionId const &cid,
+	const QPointF &scenePos)
+{
+	if (!connectionExists(cid))
+		return QtNodes::InvalidNodeId;
+
+	const auto outPin = pinDescriptor(cid.outNodeId, QtNodes::PortType::Out, cid.outPortIndex);
+	const auto inPin = pinDescriptor(cid.inNodeId, QtNodes::PortType::In, cid.inPortIndex);
+	if (!outPin || !inPin)
+		return QtNodes::InvalidNodeId;
+
+	const bool isExec = (outPin->kind == Core::PinKind::Exec);
+	QJsonObject props;
+	if (!isExec)
+		props[QStringLiteral("typeId")] = outPin->typeId;
+
+	const QString descId = isExec ? QStringLiteral("core.reroute.exec") : QStringLiteral("core.reroute.data");
+	const QtNodes::NodeId rerouteId = addNodeWithProperties(descId, scenePos - QPointF(20.0, 18.0), props);
+	if (rerouteId == QtNodes::InvalidNodeId)
+		return QtNodes::InvalidNodeId;
+
+	deleteConnection(cid);
+
+	const QtNodes::ConnectionId cid1{cid.outNodeId, cid.outPortIndex, rerouteId, 0};
+	const QtNodes::ConnectionId cid2{rerouteId, 0, cid.inNodeId, cid.inPortIndex};
+	if (connectionPossible(cid1))
+		addConnection(cid1);
+	if (connectionPossible(cid2))
+		addConnection(cid2);
+
+	return rerouteId;
 }
 
 bool BlueprintGraphModel::nodeExists(QtNodes::NodeId const nodeId) const
@@ -503,7 +573,7 @@ QVariant BlueprintGraphModel::nodeData(QtNodes::NodeId nodeId, QtNodes::NodeRole
 	case QtNodes::NodeRole::Size:
 		return m_nodeSizes.value(nodeId, QSize(180, 72));
 	case QtNodes::NodeRole::CaptionVisible:
-		return true;
+		return !isRerouteNode(nodeId);
 	case QtNodes::NodeRole::Caption:
 		return nodeCaption(nodeId);
 	case QtNodes::NodeRole::Style:
@@ -613,6 +683,8 @@ QVariant BlueprintGraphModel::portData(
 		return true;
 	case QtNodes::PortRole::Caption:
 	{
+		if (isRerouteNode(nodeId))
+			return QString();
 		if (pinOpt->kind == Core::PinKind::Exec && pinOpt->displayName == QStringLiteral("Exec"))
 			return QString();
 		QString cap = pinOpt->displayName;
@@ -659,7 +731,18 @@ bool BlueprintGraphModel::deleteConnection(QtNodes::ConnectionId const connectio
 
 	wires.erase(it);
 	Q_EMIT connectionDeleted(connectionId);
+
+	auto maybeResetReroute = [&](QtNodes::NodeId nid) {
+		Core::NodeInstance *node = activeGraph().findNode(toCoreId(nid));
+		if (node && node->descriptorId == QStringLiteral("core.reroute.data") && allConnectionIds(nid).empty())
+		{
+			node->properties[QStringLiteral("typeId")] = QStringLiteral("core.wildcard");
+			Q_EMIT nodeUpdated(nid);
+		}
+	};
+	maybeResetReroute(connectionId.outNodeId);
 	Q_EMIT nodeUpdated(connectionId.inNodeId);
+	maybeResetReroute(connectionId.inNodeId);
 	return true;
 }
 
@@ -1055,6 +1138,70 @@ bool BlueprintGraphModel::removeFunctionGraph(const QString &graphId)
 
 	Q_EMIT graphsChanged();
 	return true;
+}
+
+quint64 BlueprintGraphModel::addCommentBox(
+	const QString &title,
+	const QPointF &pos,
+	const QSizeF &size,
+	const QString &colorHex)
+{
+	Core::FunctionGraph &g = activeGraph();
+	Core::CommentBox box;
+	box.id = g.allocateId();
+	box.title = title.trimmed().isEmpty() ? QStringLiteral("Comment") : title.trimmed();
+	box.position = pos;
+	box.size = QSizeF(std::max(160.0, size.width()), std::max(100.0, size.height()));
+	box.colorHex = colorHex.isEmpty() ? QStringLiteral("#3B4A62") : colorHex;
+	g.comments.push_back(box);
+	Q_EMIT commentsChanged();
+	return box.id;
+}
+
+bool BlueprintGraphModel::updateCommentBox(
+	quint64 commentId,
+	const QString &title,
+	const QPointF &pos,
+	const QSizeF &size,
+	const QString &colorHex)
+{
+	for (Core::CommentBox &c : activeGraph().comments)
+	{
+		if (c.id == commentId)
+		{
+			c.title = title.trimmed().isEmpty() ? c.title : title.trimmed();
+			c.position = pos;
+			c.size = QSizeF(std::max(160.0, size.width()), std::max(100.0, size.height()));
+			if (!colorHex.isEmpty())
+				c.colorHex = colorHex;
+			Q_EMIT commentBoxUpdated(commentId);
+			return true;
+		}
+	}
+	return false;
+}
+
+bool BlueprintGraphModel::removeCommentBox(quint64 commentId)
+{
+	auto &comments = activeGraph().comments;
+	const auto it = std::find_if(comments.begin(), comments.end(), [commentId](const Core::CommentBox &c) {
+		return c.id == commentId;
+	});
+	if (it == comments.end())
+		return false;
+	comments.erase(it);
+	Q_EMIT commentsChanged();
+	return true;
+}
+
+const Core::CommentBox *BlueprintGraphModel::findCommentBox(quint64 commentId) const
+{
+	for (const Core::CommentBox &c : activeGraph().comments)
+	{
+		if (c.id == commentId)
+			return &c;
+	}
+	return nullptr;
 }
 
 void BlueprintGraphModel::setClassSettings(

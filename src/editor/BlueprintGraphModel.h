@@ -79,8 +79,24 @@ public:
 		const QString &descriptorId,
 		const QPointF &pos,
 		const QJsonObject &properties);
+	QtNodes::NodeId insertRerouteOnConnection(QtNodes::ConnectionId const &cid, const QPointF &scenePos);
 	void setNodeProperty(QtNodes::NodeId nodeId, const QString &key, const QJsonValue &val);
 	void setPinDefaultValue(QtNodes::NodeId nodeId, const QString &pinId, const QJsonValue &val);
+
+	quint64 addCommentBox(
+		const QString &title,
+		const QPointF &pos,
+		const QSizeF &size,
+		const QString &colorHex = QStringLiteral("#3B4A62"));
+	bool updateCommentBox(
+		quint64 commentId,
+		const QString &title,
+		const QPointF &pos,
+		const QSizeF &size,
+		const QString &colorHex);
+	bool removeCommentBox(quint64 commentId);
+	const Core::CommentBox *findCommentBox(quint64 commentId) const;
+	bool isRerouteNode(QtNodes::NodeId nodeId) const;
 
 	QString addVariable(Core::VariableDecl decl);
 	bool updateVariable(const QString &varId, const Core::VariableDecl &updated);
@@ -110,6 +126,8 @@ Q_SIGNALS:
 	void variablesChanged();
 	void graphsChanged();
 	void activeGraphChanged(const QString &graphId);
+	void commentsChanged();
+	void commentBoxUpdated(quint64 commentId);
 	void documentMetaChanged();
 	void catalogReloaded();
 

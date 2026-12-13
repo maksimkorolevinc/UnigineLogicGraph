@@ -23,6 +23,7 @@ public:
 	void setCompileResult(
 		const Codegen::CompileResult &result,
 		const QString &writtenPath = {});
+	void appendStatusMessage(const QString &message, bool isError = false);
 	void clear();
 
 Q_SIGNALS:

@@ -143,6 +143,8 @@ set(PLUGIN_SOURCES
 	src/editor/BlueprintGraphicsScene.cpp
 	src/editor/BlueprintPainters.h
 	src/editor/BlueprintPainters.cpp
+	src/editor/CommentBoxGraphicsItem.h
+	src/editor/CommentBoxGraphicsItem.cpp
 	src/editor/CompileOutputPanel.h
 	src/editor/CompileOutputPanel.cpp
 	src/editor/DetailsPanel.h

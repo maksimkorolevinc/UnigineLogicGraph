@@ -478,6 +478,104 @@ QString testUserFunctionsAndCalls()
 	return res.generatedCode;
 }
 
+void testRerouteAndCommentBoxes()
+{
+	const TypeRegistry types = TypeRegistry::createDefault();
+	NodeCatalog catalog;
+	registerCoreNodes(catalog);
+
+	BlueprintDocument doc;
+	doc.className = QStringLiteral("RerouteCommentComponent");
+	doc.variables = {
+		{QStringLiteral("v_val"), QStringLiteral("myVal"), QStringLiteral("core.float"), 4.25, true, QStringLiteral("Data"), QString()}
+	};
+
+	FunctionGraph &g = doc.eventGraph();
+	const quint64 nInit = g.addNode(QStringLiteral("core.event.init"));
+	const quint64 nExecReroute = g.addNode(QStringLiteral("core.reroute.exec"));
+	const quint64 nLog = g.addNode(QStringLiteral("unigine.debug.log_message"));
+	const quint64 nGet = g.addNode(QStringLiteral("core.var.get"), {}, {{QStringLiteral("variableId"), QStringLiteral("v_val")}});
+	const quint64 nDataReroute = g.addNode(QStringLiteral("core.reroute.data"), {}, {{QStringLiteral("typeId"), QStringLiteral("core.float")}});
+
+	g.addWire(nInit, QStringLiteral("exec"), nExecReroute, QStringLiteral("exec"));
+	g.addWire(nExecReroute, QStringLiteral("exec"), nLog, QStringLiteral("exec"));
+	g.addWire(nGet, QStringLiteral("value"), nDataReroute, QStringLiteral("in"));
+	g.addWire(nDataReroute, QStringLiteral("out"), nLog, QStringLiteral("message"));
+	g.comments.push_back(CommentBox{101, QStringLiteral("Init Chain"), QPointF(-40, -60), QSizeF(520, 240), QStringLiteral("#2D6B58")});
+
+	// Check dynamic pin resolution on data reroute
+	const auto rerouteOutPins = doc.resolveNodePins(*g.findNode(nDataReroute), catalog, &g);
+	LG_CHECK(rerouteOutPins.size() == 2);
+	LG_CHECK(rerouteOutPins[0].typeId == QStringLiteral("core.float"));
+	LG_CHECK(rerouteOutPins[1].typeId == QStringLiteral("core.float"));
+
+	QString parseErr;
+	const auto parsed = BlueprintDocument::fromJson(doc.toJson(), &parseErr);
+	LG_CHECK(parsed.has_value());
+	LG_CHECK(parsed->eventGraph().comments.size() == 1);
+	LG_CHECK(parsed->eventGraph().comments[0].title == QStringLiteral("Init Chain"));
+
+	const CSharpComponentBackend backend;
+	const CompileResult res = backend.compile(*parsed, types, catalog);
+	LG_CHECK(res.ok);
+	// Zero extra locals emitted for data reroute passthrough
+	LG_CHECK(!res.generatedCode.contains(QStringLiteral("_n%1").arg(nDataReroute)));
+	LG_CHECK(res.generatedCode.contains(QStringLiteral("Log.MessageLine((myVal).ToString(System.Globalization.CultureInfo.InvariantCulture));")));
+}
+
+QString testProjectApiCatalogAndCompile(const QString &projectCatalogPath)
+{
+	QFile f(projectCatalogPath);
+	LG_CHECK(f.open(QIODevice::ReadOnly));
+	QJsonParseError perr{};
+	const QJsonDocument doc = QJsonDocument::fromJson(f.readAll(), &perr);
+	LG_CHECK(perr.error == QJsonParseError::NoError && doc.isObject());
+
+	TypeRegistry types = TypeRegistry::createDefault();
+	NodeCatalog catalog;
+	registerCoreNodes(catalog);
+
+	QString err;
+	LG_CHECK(types.loadFromJson(doc.object(), &err));
+	LG_CHECK(catalog.loadFromJson(doc.object(), &err));
+	LG_CHECK(types.findType(QStringLiteral("project.sample_blueprint_mover")) != nullptr);
+	LG_CHECK(catalog.findNode(QStringLiteral("api.project.sample_blueprint_mover.get_component")) != nullptr);
+	LG_CHECK(catalog.findNode(QStringLiteral("api.project.sample_blueprint_mover.set_speed")) != nullptr);
+
+	BlueprintDocument bp;
+	bp.className = QStringLiteral("SampleProjectApiBlueprint");
+	FunctionGraph &g = bp.eventGraph();
+	const quint64 nInit = g.addNode(QStringLiteral("core.event.init"));
+	const quint64 nGetMover = g.addNode(QStringLiteral("api.project.sample_blueprint_mover.get_component"));
+	const quint64 nSetSpeed = g.addNode(QStringLiteral("api.project.sample_blueprint_mover.set_speed"));
+	if (auto *s = g.findNode(nSetSpeed))
+		s->pinDefaultValues.insert(QStringLiteral("value"), 8.5);
+	const quint64 nGetActive = g.addNode(QStringLiteral("api.project.sample_blueprint_mover.get_is_active"));
+	const quint64 nBranch = g.addNode(QStringLiteral("core.flow.branch"));
+	const quint64 nLog = g.addNode(QStringLiteral("unigine.debug.log_message"));
+	if (auto *l = g.findNode(nLog))
+		l->pinDefaultValues.insert(QStringLiteral("message"), QStringLiteral("Mover active"));
+
+	g.addWire(nInit, QStringLiteral("exec"), nSetSpeed, QStringLiteral("exec"));
+	g.addWire(nGetMover, QStringLiteral("component"), nSetSpeed, QStringLiteral("target"));
+	g.addWire(nGetMover, QStringLiteral("component"), nGetActive, QStringLiteral("target"));
+	g.addWire(nSetSpeed, QStringLiteral("exec"), nBranch, QStringLiteral("exec"));
+	g.addWire(nGetActive, QStringLiteral("value"), nBranch, QStringLiteral("condition"));
+	g.addWire(nBranch, QStringLiteral("true"), nLog, QStringLiteral("exec"));
+
+	const CSharpComponentBackend backend;
+	const CompileResult res = backend.compile(bp, types, catalog);
+	if (!res.ok)
+	{
+		for (const CompileDiagnostic &d : res.diagnostics)
+			std::cerr << "Project API CompileDiagnostic: " << d.message.toStdString() << "\n";
+	}
+	LG_CHECK(res.ok);
+	LG_CHECK(res.generatedCode.contains(QStringLiteral("ComponentSystem.GetComponent<SampleBlueprintMover>(node)")));
+	LG_CHECK(res.generatedCode.contains(QStringLiteral(".speed = 8.5f;")));
+	return res.generatedCode;
+}
+
 } // namespace
 
 int main(int argc, char *argv[])
@@ -486,6 +584,8 @@ int main(int argc, char *argv[])
 	QString catalogPath;
 	QString emitApiPath;
 	QString emitFuncPath;
+	QString projectCatalogPath;
+	QString emitProjPath;
 	for (int i = 1; i + 1 < argc; ++i)
 	{
 		const QString arg = QString::fromLocal8Bit(argv[i]);
@@ -497,6 +597,10 @@ int main(int argc, char *argv[])
 			emitApiPath = QString::fromLocal8Bit(argv[i + 1]);
 		else if (arg == QStringLiteral("--emit-func-cs"))
 			emitFuncPath = QString::fromLocal8Bit(argv[i + 1]);
+		else if (arg == QStringLiteral("--project-catalog"))
+			projectCatalogPath = QString::fromLocal8Bit(argv[i + 1]);
+		else if (arg == QStringLiteral("--emit-proj-cs"))
+			emitProjPath = QString::fromLocal8Bit(argv[i + 1]);
 	}
 
 	auto writeTextFile = [](const QString &path, const QString &text) -> bool {
@@ -529,11 +633,20 @@ int main(int argc, char *argv[])
 		if (!emitFuncPath.isEmpty() && !writeTextFile(emitFuncPath, funcCs))
 			return 2;
 
-		int passed = 6;
+		testRerouteAndCommentBoxes();
+
+		int passed = 7;
 		if (!catalogPath.isEmpty())
 		{
 			const QString apiCs = testApiCatalogLoadAndCompile(catalogPath);
 			if (!emitApiPath.isEmpty() && !writeTextFile(emitApiPath, apiCs))
+				return 2;
+			++passed;
+		}
+		if (!projectCatalogPath.isEmpty())
+		{
+			const QString projCs = testProjectApiCatalogAndCompile(projectCatalogPath);
+			if (!emitProjPath.isEmpty() && !writeTextFile(emitProjPath, projCs))
 				return 2;
 			++passed;
 		}

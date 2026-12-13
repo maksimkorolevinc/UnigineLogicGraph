@@ -83,6 +83,13 @@ void CompileOutputPanel::setCompileResult(const Codegen::CompileResult &result, 
 	}
 }
 
+void CompileOutputPanel::appendStatusMessage(const QString &message, bool isError)
+{
+	auto *item = new QListWidgetItem(message, m_list);
+	item->setForeground(isError ? QColor(238, 102, 102) : QColor(124, 206, 238));
+	m_list->scrollToBottom();
+}
+
 void CompileOutputPanel::clear()
 {
 	m_list->clear();

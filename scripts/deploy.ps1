@@ -45,6 +45,28 @@ if (Test-Path $examplesSrc) {
 	}
 }
 
+$indexerProj = Join-Path $repoRoot "tools\UnigineApiIndexer\UnigineApiIndexer.csproj"
+if (Test-Path $indexerProj) {
+	$indexerOutDir = Join-Path $repoRoot "tools\UnigineApiIndexer\bin\Release\net8.0"
+	$indexerDll = Join-Path $indexerOutDir "UnigineApiIndexer.dll"
+	$indexerProg = Join-Path $repoRoot "tools\UnigineApiIndexer\Program.cs"
+	$needsBuild = (-not (Test-Path $indexerDll)) -or ((Get-Item $indexerProg).LastWriteTimeUtc -gt (Get-Item $indexerDll).LastWriteTimeUtc)
+	if ($needsBuild -and (Get-Command dotnet -ErrorAction SilentlyContinue)) {
+		& dotnet build $indexerProj -c Release --nologo | Out-Null
+	}
+	if (Test-Path $indexerDll) {
+		$toolDest = Join-Path $destDir "tools\UnigineApiIndexer"
+		New-Item -ItemType Directory -Path $toolDest -Force | Out-Null
+		foreach ($fname in @("UnigineApiIndexer.dll", "UnigineApiIndexer.runtimeconfig.json", "UnigineApiIndexer.deps.json")) {
+			$srcFile = Join-Path $indexerOutDir $fname
+			if (Test-Path $srcFile) {
+				Copy-Item $srcFile -Destination $toolDest -Force
+			}
+		}
+		Write-Host "Copied UnigineApiIndexer -> $toolDest" -ForegroundColor Green
+	}
+}
+
 Write-Host ""
 Write-Host "Now launch UNIGINE Editor for '$ProjectDir'." -ForegroundColor Cyan
 Write-Host "The 'Logic Graph' tab will appear automatically (or via menu Windows -> Logic Graph)." -ForegroundColor Cyan

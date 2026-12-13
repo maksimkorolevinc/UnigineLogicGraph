@@ -148,29 +148,33 @@ internal static class Program
 		string? xmlPath = null;
 		string? projectAssemblyPath = null;
 		string? outPath = null;
+		bool projectOnly = false;
 
-		for (int i = 0; i + 1 < args.Length; i += 2)
+		for (int i = 0; i < args.Length; i++)
 		{
 			switch (args[i])
 			{
-				case "--assembly":
-					assemblyPath = args[i + 1];
+				case "--assembly" when i + 1 < args.Length:
+					assemblyPath = args[++i];
 					break;
-				case "--xml":
-					xmlPath = args[i + 1];
+				case "--xml" when i + 1 < args.Length:
+					xmlPath = args[++i];
 					break;
-				case "--project-assembly":
-					projectAssemblyPath = args[i + 1];
+				case "--project-assembly" when i + 1 < args.Length:
+					projectAssemblyPath = args[++i];
 					break;
-				case "--out":
-					outPath = args[i + 1];
+				case "--out" when i + 1 < args.Length:
+					outPath = args[++i];
+					break;
+				case "--project-only":
+					projectOnly = true;
 					break;
 			}
 		}
 
 		if (string.IsNullOrWhiteSpace(assemblyPath) || string.IsNullOrWhiteSpace(outPath))
 		{
-			Console.Error.WriteLine("Usage: UnigineApiIndexer --assembly <UnigineSharp.dll> --out <catalog.json> [--xml <UnigineSharp.xml>] [--project-assembly <Project.dll>]");
+			Console.Error.WriteLine("Usage: UnigineApiIndexer --assembly <UnigineSharp.dll> --out <catalog.json> [--xml <UnigineSharp.xml>] [--project-assembly <Project.dll>] [--project-only]");
 			return 2;
 		}
 
@@ -205,6 +209,44 @@ internal static class Program
 		var catalog = new CatalogOutput();
 		var registeredTypeIds = new HashSet<string>(BuiltinTypeCSharpNames.Keys, StringComparer.Ordinal);
 		var registeredEnumTypes = new Dictionary<string, TypeEntry>(StringComparer.Ordinal);
+		var projectTypeIdsByFullName = new Dictionary<string, string>(StringComparer.Ordinal);
+
+		Assembly? projAsm = null;
+		var projectComponentTypes = new List<Type>();
+		var projectStaticUtilityTypes = new List<Type>();
+		if (!string.IsNullOrWhiteSpace(projectAssemblyPath) && File.Exists(projectAssemblyPath))
+		{
+			string fullProjPath = Path.GetFullPath(projectAssemblyPath);
+			var projAlc = new SiblingAssemblyLoadContext(fullProjPath);
+			using var fs = new MemoryStream(File.ReadAllBytes(fullProjPath));
+			projAsm = projAlc.LoadFromStream(fs);
+
+			foreach (Type pt in GetLoadableTypes(projAsm))
+			{
+				if (!pt.IsPublic || pt.Name.StartsWith("<", StringComparison.Ordinal))
+					continue;
+				if (!pt.IsAbstract && InheritsFromUnigineComponent(pt))
+				{
+					projectComponentTypes.Add(pt);
+				}
+				else if (pt.IsAbstract && pt.IsSealed &&
+					pt.Namespace != "UnigineApp" && pt.Name != "Program")
+				{
+					projectStaticUtilityTypes.Add(pt);
+				}
+			}
+
+			foreach (Type pt in projectComponentTypes)
+			{
+				string key = pt.FullName ?? pt.Name;
+				string candidateId = "project." + ToSnakeCase(pt.Name);
+				int suffix = 2;
+				string typeId = candidateId;
+				while (registeredTypeIds.Contains(typeId) || projectTypeIdsByFullName.Values.Contains(typeId))
+					typeId = $"{candidateId}_{suffix++}";
+				projectTypeIdsByFullName[key] = typeId;
+			}
+		}
 
 		string? ResolveTypeId(Type clrType, out TypeEntry? enumTypeToEmit)
 		{
@@ -235,17 +277,20 @@ internal static class Program
 				case "Unigine.Input+KEY": return "unigine.input_key";
 			}
 
+			if (projectTypeIdsByFullName.TryGetValue(fullName, out string? projTypeId))
+				return projTypeId;
+
 			if (clrType.Namespace == "Unigine" && curatedSet.Contains(clrType.Name))
 				return "unigine." + ToSnakeCase(clrType.Name);
 
 			if (clrType.IsEnum && (clrType.IsPublic || clrType.IsNestedPublic))
 			{
+				string[] names = Enum.GetNames(clrType);
+				if (names.Length == 0)
+					return null;
+
 				if (fullName.StartsWith("Unigine.", StringComparison.Ordinal))
 				{
-					string[] names = Enum.GetNames(clrType);
-					if (names.Length == 0)
-						return null;
-
 					string csType = fullName.Substring("Unigine.".Length).Replace('+', '.');
 					string typeId = "unigine.enum." + ToSnakeCase(csType.Replace('.', '_'));
 					if (!registeredTypeIds.Contains(typeId) && !registeredEnumTypes.ContainsKey(typeId))
@@ -256,6 +301,25 @@ internal static class Program
 							CSharpType: csType,
 							DefaultCSharpLiteral: $"{csType}.{names[0]}",
 							ColorHex: "#84A2E8",
+							ParentTypeId: null,
+							IsExec: false,
+							IsWildcard: false,
+							ValueEditorKind: "enum");
+					}
+					return typeId;
+				}
+				else if (projAsm != null && clrType.Assembly == projAsm)
+				{
+					string csType = fullName.Replace('+', '.');
+					string typeId = "project.enum." + ToSnakeCase(csType.Replace('.', '_'));
+					if (!registeredTypeIds.Contains(typeId) && !registeredEnumTypes.ContainsKey(typeId))
+					{
+						enumTypeToEmit = new TypeEntry(
+							Id: typeId,
+							DisplayName: clrType.Name,
+							CSharpType: csType,
+							DefaultCSharpLiteral: $"{csType}.{names[0]}",
+							ColorHex: "#84E8C4",
 							ParentTypeId: null,
 							IsExec: false,
 							IsWildcard: false,
@@ -309,12 +373,45 @@ internal static class Program
 			}
 
 			string csType = t.Name == "Object" ? "Unigine.Object" : $"Unigine.{t.Name}";
+			if (!projectOnly)
+			{
+				catalog.Types.Add(new TypeEntry(
+					Id: typeId,
+					DisplayName: t.Name,
+					CSharpType: csType,
+					DefaultCSharpLiteral: "null",
+					ColorHex: "#3B9EFF",
+					ParentTypeId: parentId,
+					IsExec: false,
+					IsWildcard: false,
+					ValueEditorKind: null));
+			}
+			registeredTypeIds.Add(typeId);
+		}
+
+		// 1b. Register project Component types with Component/base inheritance chains
+		foreach (Type pt in projectComponentTypes)
+		{
+			string key = pt.FullName ?? pt.Name;
+			string typeId = projectTypeIdsByFullName[key];
+			string? parentId = "unigine.component";
+			for (Type? bt = pt.BaseType; bt != null; bt = bt.BaseType)
+			{
+				string bKey = bt.FullName ?? bt.Name;
+				if (projectTypeIdsByFullName.TryGetValue(bKey, out string? pId))
+				{
+					parentId = pId;
+					break;
+				}
+			}
+
+			string csType = key.Replace('+', '.');
 			catalog.Types.Add(new TypeEntry(
 				Id: typeId,
-				DisplayName: t.Name,
+				DisplayName: pt.Name,
 				CSharpType: csType,
 				DefaultCSharpLiteral: "null",
-				ColorHex: "#3B9EFF",
+				ColorHex: "#2E9E7A",
 				ParentTypeId: parentId,
 				IsExec: false,
 				IsWildcard: false,
@@ -330,8 +427,8 @@ internal static class Program
 			string className = ownerType.Name;
 			string classSnake = ToSnakeCase(className);
 			bool isStaticClass = ownerType.IsAbstract && ownerType.IsSealed;
-			string? targetTypeId = isStaticClass ? null : (isProjectComponent ? null : ResolveTypeId(ownerType, out _));
-			if (!isStaticClass && !isProjectComponent && targetTypeId == null)
+			string? targetTypeId = isStaticClass ? null : ResolveTypeId(ownerType, out _);
+			if (!isStaticClass && targetTypeId == null)
 				return;
 
 			string ownerCSharpRef = ownerType.Namespace == "Unigine"
@@ -342,9 +439,125 @@ internal static class Program
 			const string colorUnigine = "#7D5124";
 			const string colorProject = "#2E6F5E";
 			string headerColor = isProjectComponent ? colorProject : colorUnigine;
+			List<string>? usings = (isProjectComponent && !string.IsNullOrEmpty(ownerType.Namespace) && ownerType.Namespace != "Unigine")
+				? new List<string> { ownerType.Namespace }
+				: null;
+
+			const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
+
+			// Helper GetComponent / FindInWorld nodes for project Components
+			if (isProjectComponent && !isStaticClass && targetTypeId != null)
+			{
+				string getCompId = $"{idPrefix}.{classSnake}.get_component";
+				if (emittedNodeIds.Add(getCompId))
+				{
+					catalog.Nodes.Add(new NodeEntry(
+						Id: getCompId,
+						Title: $"Get {className}",
+						Category: category,
+						Tooltip: $"Gets the {className} component attached to the target Node.",
+						HeaderColorHex: headerColor,
+						IsPure: true,
+						IsEntryPoint: false,
+						Pins: new List<PinEntry>
+						{
+							MakeDataIn("node", "Node", "unigine.node", "__self_node"),
+							MakeDataOut("component", className, targetTypeId)
+						},
+						Binding: new BindingEntry("expr", $"ComponentSystem.GetComponent<{ownerCSharpRef}>({{node}})", usings)));
+				}
+
+				string findCompId = $"{idPrefix}.{classSnake}.find_in_world";
+				if (emittedNodeIds.Add(findCompId))
+				{
+					catalog.Nodes.Add(new NodeEntry(
+						Id: findCompId,
+						Title: $"Find {className} In World",
+						Category: category,
+						Tooltip: $"Finds the first enabled {className} component in the world.",
+						HeaderColorHex: headerColor,
+						IsPure: true,
+						IsEntryPoint: false,
+						Pins: new List<PinEntry>
+						{
+							MakeDataOut("component", className, targetTypeId)
+						},
+						Binding: new BindingEntry("expr", $"ComponentSystem.FindComponentInWorld<{ownerCSharpRef}>()", usings)));
+				}
+			}
+
+			// Index Public Fields (for project Components / project classes)
+			if (isProjectComponent)
+			{
+				foreach (FieldInfo field in ownerType.GetFields(flags).OrderBy(f => f.Name, StringComparer.Ordinal))
+				{
+					if (field.IsLiteral || field.IsSpecialName || field.Name.StartsWith("<", StringComparison.Ordinal))
+						continue;
+					if (field.GetCustomAttribute<ObsoleteAttribute>() != null)
+						continue;
+
+					string? fieldTypeId = ResolveTypeId(field.FieldType, out TypeEntry? enumToEmit);
+					if (fieldTypeId == null)
+						continue;
+					if (enumToEmit != null && registeredEnumTypes.TryAdd(enumToEmit.Id, enumToEmit))
+						catalog.Types.Add(enumToEmit);
+
+					bool isStatic = field.IsStatic;
+					string getFieldId = $"{idPrefix}.{classSnake}.get_{ToSnakeCase(field.Name)}";
+					if (emittedNodeIds.Add(getFieldId))
+					{
+						var pins = new List<PinEntry>();
+						if (!isStatic)
+							pins.Add(MakeTargetPin(targetTypeId!, false));
+						pins.Add(MakeDataOut("value", PrettyName(field.Name), fieldTypeId));
+
+						string expr = isStatic
+							? $"{ownerCSharpRef}.{field.Name}"
+							: $"({{target}}).{field.Name}";
+
+						catalog.Nodes.Add(new NodeEntry(
+							Id: getFieldId,
+							Title: $"Get {PrettyName(field.Name)}",
+							Category: category,
+							Tooltip: null,
+							HeaderColorHex: headerColor,
+							IsPure: true,
+							IsEntryPoint: false,
+							Pins: pins,
+							Binding: new BindingEntry("expr", expr, usings)));
+					}
+
+					if (!field.IsInitOnly)
+					{
+						string setFieldId = $"{idPrefix}.{classSnake}.set_{ToSnakeCase(field.Name)}";
+						if (emittedNodeIds.Add(setFieldId))
+						{
+							var pins = new List<PinEntry> { MakeExecIn() };
+							if (!isStatic)
+								pins.Add(MakeTargetPin(targetTypeId!, false));
+							pins.Add(MakeDataIn("value", PrettyName(field.Name), fieldTypeId, DefaultValueForEnum(enumToEmit)));
+							pins.Add(MakeExecOut());
+
+							string stmt = isStatic
+								? $"{ownerCSharpRef}.{field.Name} = {{value}};"
+								: $"({{target}}).{field.Name} = {{value}};";
+
+							catalog.Nodes.Add(new NodeEntry(
+								Id: setFieldId,
+								Title: $"Set {PrettyName(field.Name)}",
+								Category: category,
+								Tooltip: null,
+								HeaderColorHex: headerColor,
+								IsPure: false,
+								IsEntryPoint: false,
+								Pins: pins,
+								Binding: new BindingEntry("stmt", stmt, usings)));
+						}
+					}
+				}
+			}
 
 			// Index Properties
-			const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
 			foreach (PropertyInfo prop in ownerType.GetProperties(flags).OrderBy(p => p.Name, StringComparer.Ordinal))
 			{
 				if (prop.GetCustomAttribute<ObsoleteAttribute>() != null)
@@ -366,33 +579,28 @@ internal static class Program
 				if (getter != null)
 				{
 					bool isStatic = getter.IsStatic;
-					if (isStatic || !isProjectComponent)
+					string nodeId = $"{idPrefix}.{classSnake}.get_{ToSnakeCase(prop.Name)}";
+					if (emittedNodeIds.Add(nodeId))
 					{
-						string nodeId = $"{idPrefix}.{classSnake}.get_{ToSnakeCase(prop.Name)}";
-						if (emittedNodeIds.Add(nodeId))
-						{
-							var pins = new List<PinEntry>();
-							if (!isStatic)
-							{
-								pins.Add(MakeTargetPin(targetTypeId!, ownerType.Name == "Node"));
-							}
-							pins.Add(MakeDataOut("value", PrettyName(prop.Name), propTypeId));
+						var pins = new List<PinEntry>();
+						if (!isStatic)
+							pins.Add(MakeTargetPin(targetTypeId!, ownerType.Name == "Node"));
+						pins.Add(MakeDataOut("value", PrettyName(prop.Name), propTypeId));
 
-							string expr = isStatic
-								? $"{ownerCSharpRef}.{prop.Name}"
-								: $"({{target}}).{prop.Name}";
+						string expr = isStatic
+							? $"{ownerCSharpRef}.{prop.Name}"
+							: $"({{target}}).{prop.Name}";
 
-							catalog.Nodes.Add(new NodeEntry(
-								Id: nodeId,
-								Title: $"Get {PrettyName(prop.Name)}",
-								Category: category,
-								Tooltip: xmlDoc,
-								HeaderColorHex: headerColor,
-								IsPure: true,
-								IsEntryPoint: false,
-								Pins: pins,
-								Binding: new BindingEntry("expr", expr, null)));
-						}
+						catalog.Nodes.Add(new NodeEntry(
+							Id: nodeId,
+							Title: $"Get {PrettyName(prop.Name)}",
+							Category: category,
+							Tooltip: xmlDoc,
+							HeaderColorHex: headerColor,
+							IsPure: true,
+							IsEntryPoint: false,
+							Pins: pins,
+							Binding: new BindingEntry("expr", expr, usings)));
 					}
 				}
 
@@ -400,34 +608,29 @@ internal static class Program
 				if (setter != null)
 				{
 					bool isStatic = setter.IsStatic;
-					if (isStatic || !isProjectComponent)
+					string nodeId = $"{idPrefix}.{classSnake}.set_{ToSnakeCase(prop.Name)}";
+					if (emittedNodeIds.Add(nodeId))
 					{
-						string nodeId = $"{idPrefix}.{classSnake}.set_{ToSnakeCase(prop.Name)}";
-						if (emittedNodeIds.Add(nodeId))
-						{
-							var pins = new List<PinEntry> { MakeExecIn() };
-							if (!isStatic)
-							{
-								pins.Add(MakeTargetPin(targetTypeId!, ownerType.Name == "Node"));
-							}
-							pins.Add(MakeDataIn("value", PrettyName(prop.Name), propTypeId, DefaultValueForEnum(enumToEmit)));
-							pins.Add(MakeExecOut());
+						var pins = new List<PinEntry> { MakeExecIn() };
+						if (!isStatic)
+							pins.Add(MakeTargetPin(targetTypeId!, ownerType.Name == "Node"));
+						pins.Add(MakeDataIn("value", PrettyName(prop.Name), propTypeId, DefaultValueForEnum(enumToEmit)));
+						pins.Add(MakeExecOut());
 
-							string stmt = isStatic
-								? $"{ownerCSharpRef}.{prop.Name} = {{value}};"
-								: $"({{target}}).{prop.Name} = {{value}};";
+						string stmt = isStatic
+							? $"{ownerCSharpRef}.{prop.Name} = {{value}};"
+							: $"({{target}}).{prop.Name} = {{value}};";
 
-							catalog.Nodes.Add(new NodeEntry(
-								Id: nodeId,
-								Title: $"Set {PrettyName(prop.Name)}",
-								Category: category,
-								Tooltip: xmlDoc,
-								HeaderColorHex: headerColor,
-								IsPure: false,
-								IsEntryPoint: false,
-								Pins: pins,
-								Binding: new BindingEntry("stmt", stmt, null)));
-						}
+						catalog.Nodes.Add(new NodeEntry(
+							Id: nodeId,
+							Title: $"Set {PrettyName(prop.Name)}",
+							Category: category,
+							Tooltip: xmlDoc,
+							HeaderColorHex: headerColor,
+							IsPure: false,
+							IsEntryPoint: false,
+							Pins: pins,
+							Binding: new BindingEntry("stmt", stmt, usings)));
 					}
 				}
 			}
@@ -451,8 +654,6 @@ internal static class Program
 				{
 					if (keptOverloads >= 2)
 						break;
-					if (!method.IsStatic && isProjectComponent)
-						continue;
 
 					ParameterInfo[] parameters = method.GetParameters();
 					if (parameters.Length > 6)
@@ -469,23 +670,46 @@ internal static class Program
 							pendingEnums.Add(retEnum);
 					}
 
-					var mappedParams = new List<(string PinId, string DisplayName, string TypeId, object? DefaultVal)>();
+					var mappedInputs = new List<(string PinId, string DisplayName, string TypeId, object? DefaultVal)>();
+					var mappedOuts = new List<(string PinId, string DisplayName, string TypeId, string CSharpType)>();
+					var callArgPlaceholders = new List<string>();
 					bool paramsOk = true;
-					var usedPinIds = new HashSet<string>(StringComparer.Ordinal) { "exec", "target", "result" };
+					var usedInPinIds = new HashSet<string>(StringComparer.Ordinal) { "exec", "target" };
+					var usedOutPinIds = new HashSet<string>(StringComparer.Ordinal) { "exec", "result" };
 
 					foreach (ParameterInfo p in parameters)
 					{
 						Type paramClrType = p.ParameterType;
 						if (paramClrType.IsByRef)
 						{
-							if (p.IsIn && !p.IsOut && paramClrType.GetElementType() is Type elemType)
-								paramClrType = elemType;
+							if (p.IsIn && !p.IsOut && paramClrType.GetElementType() is Type inElem)
+							{
+								paramClrType = inElem;
+							}
+							else if (p.IsOut && paramClrType.GetElementType() is Type outElem)
+							{
+								string? outTypeId = ResolveTypeId(outElem, out TypeEntry? outEnum);
+								if (outTypeId == null)
+								{
+									paramsOk = false;
+									break;
+								}
+								if (outEnum != null)
+									pendingEnums.Add(outEnum);
+								string rawOutName = string.IsNullOrEmpty(p.Name) ? $"out{mappedOuts.Count}" : p.Name;
+								string outPinId = SanitizePinId(rawOutName, usedOutPinIds);
+								string outCsType = GetCSharpTypeName(outTypeId);
+								mappedOuts.Add((outPinId, PrettyName(rawOutName), outTypeId, outCsType));
+								callArgPlaceholders.Add($"out {outCsType} {{out:{outPinId}}}");
+								continue;
+							}
 							else
 							{
 								paramsOk = false;
 								break;
 							}
 						}
+
 						string? pTypeId = ResolveTypeId(paramClrType, out TypeEntry? pEnum);
 						if (pTypeId == null)
 						{
@@ -495,16 +719,17 @@ internal static class Program
 						if (pEnum != null)
 							pendingEnums.Add(pEnum);
 
-						string rawName = string.IsNullOrEmpty(p.Name) ? $"arg{mappedParams.Count}" : p.Name;
-						string pinId = SanitizePinId(rawName, usedPinIds);
+						string rawName = string.IsNullOrEmpty(p.Name) ? $"arg{mappedInputs.Count}" : p.Name;
+						string pinId = SanitizePinId(rawName, usedInPinIds);
 						object? defaultVal = ExtractDefaultValue(p, pTypeId, pEnum);
-						mappedParams.Add((pinId, PrettyName(rawName), pTypeId, defaultVal));
+						mappedInputs.Add((pinId, PrettyName(rawName), pTypeId, defaultVal));
+						callArgPlaceholders.Add($"{{{pinId}}}");
 					}
 
 					if (!paramsOk)
 						continue;
 
-					string sigKey = $"{ownerType.FullName}.{method.Name}({string.Join(",", mappedParams.Select(x => x.TypeId))})";
+					string sigKey = $"{ownerType.FullName}.{method.Name}({string.Join(",", callArgPlaceholders)})";
 					if (!seenSignatures.Add(sigKey))
 						continue;
 
@@ -521,23 +746,25 @@ internal static class Program
 						continue;
 
 					string title = PrettyName(method.Name);
-					if (keptOverloads > 1 && mappedParams.Count > 0)
-						title += $" ({string.Join(", ", mappedParams.Select(p => p.DisplayName))})";
+					if (keptOverloads > 1 && mappedInputs.Count > 0)
+						title += $" ({string.Join(", ", mappedInputs.Select(p => p.DisplayName))})";
 
-					bool isPure = returnTypeId != null && IsLikelyPureMethod(method.Name, mappedParams.Count);
+					bool isPure = returnTypeId != null && mappedOuts.Count == 0 && IsLikelyPureMethod(method.Name, mappedInputs.Count);
 					var pins = new List<PinEntry>();
 					if (!isPure)
 						pins.Add(MakeExecIn());
 					if (!method.IsStatic)
 						pins.Add(MakeTargetPin(targetTypeId!, ownerType.Name == "Node"));
-					foreach (var mp in mappedParams)
+					foreach (var mp in mappedInputs)
 						pins.Add(MakeDataIn(mp.PinId, mp.DisplayName, mp.TypeId, mp.DefaultVal));
 					if (!isPure)
 						pins.Add(MakeExecOut());
 					if (returnTypeId != null)
 						pins.Add(MakeDataOut("result", "Result", returnTypeId));
+					foreach (var op in mappedOuts)
+						pins.Add(MakeDataOut(op.PinId, op.DisplayName, op.TypeId));
 
-					string argsList = string.Join(", ", mappedParams.Select(mp => $"{{{mp.PinId}}}"));
+					string argsList = string.Join(", ", callArgPlaceholders);
 					string callExpr = method.IsStatic
 						? $"{ownerCSharpRef}.{method.Name}({argsList})"
 						: $"({{target}}).{method.Name}({argsList})";
@@ -562,9 +789,6 @@ internal static class Program
 					}
 
 					string? xmlDoc = LookupMethodXmlSummary(xmlSummaries, ownerType, method);
-					List<string>? usings = (isProjectComponent && !string.IsNullOrEmpty(ownerType.Namespace) && ownerType.Namespace != "Unigine")
-						? new List<string> { ownerType.Namespace }
-						: null;
 
 					catalog.Nodes.Add(new NodeEntry(
 						Id: nodeId,
@@ -580,22 +804,21 @@ internal static class Program
 			}
 		}
 
-		foreach (Type t in curatedTypes)
+		if (!projectOnly)
 		{
-			IndexClassMembers(t, "UNIGINE", "api.unigine", isProjectComponent: false);
+			foreach (Type t in curatedTypes)
+			{
+				IndexClassMembers(t, "UNIGINE", "api.unigine", isProjectComponent: false);
+			}
 		}
 
-		if (!string.IsNullOrWhiteSpace(projectAssemblyPath) && File.Exists(projectAssemblyPath))
+		foreach (Type pt in projectComponentTypes)
 		{
-			var projAlc = new SiblingAssemblyLoadContext(projectAssemblyPath);
-			Assembly projAsm = projAlc.LoadFromAssemblyPath(Path.GetFullPath(projectAssemblyPath));
-			foreach (Type pt in GetLoadableTypes(projAsm))
-			{
-				if (pt.IsPublic && !pt.IsAbstract && pt.BaseType?.FullName == "Unigine.Component")
-				{
-					IndexClassMembers(pt, "Project", "api.project", isProjectComponent: true);
-				}
-			}
+			IndexClassMembers(pt, "Project", "api.project", isProjectComponent: true);
+		}
+		foreach (Type ut in projectStaticUtilityTypes)
+		{
+			IndexClassMembers(ut, "Project", "api.project", isProjectComponent: true);
 		}
 
 		Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outPath)) ?? ".");
@@ -608,6 +831,16 @@ internal static class Program
 
 		Console.WriteLine($"Indexed {catalog.Types.Count} types and {catalog.Nodes.Count} nodes -> {outPath}");
 		return 0;
+	}
+
+	private static bool InheritsFromUnigineComponent(Type t)
+	{
+		for (Type? bt = t.BaseType; bt != null; bt = bt.BaseType)
+		{
+			if (bt.FullName == "Unigine.Component")
+				return true;
+		}
+		return false;
 	}
 
 	private static Type[] GetLoadableTypes(Assembly asm)

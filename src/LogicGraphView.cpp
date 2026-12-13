@@ -746,4 +746,32 @@ void LogicGraphView::mouseReleaseEvent(QMouseEvent *event)
 	}
 }
 
+void LogicGraphView::mouseDoubleClickEvent(QMouseEvent *event)
+{
+	if (event && event->button() == Qt::LeftButton)
+	{
+		if (auto *basicScene = dynamic_cast<QtNodes::BasicGraphicsScene *>(scene()))
+		{
+			const QPointF scenePos = mapToScene(event->pos());
+			if (QtNodes::locateNodeAt(scenePos, *basicScene, transform()) == nullptr)
+			{
+				for (QGraphicsItem *item : basicScene->items(scenePos))
+				{
+					if (auto *cgo = qgraphicsitem_cast<QtNodes::ConnectionGraphicsObject *>(item))
+					{
+						if (cgo->connectionState().requiredPort() == QtNodes::PortType::None &&
+							cgo->shape().contains(cgo->mapFromScene(scenePos)))
+						{
+							Q_EMIT connectionDoubleClicked(cgo->connectionId(), scenePos);
+							event->accept();
+							return;
+						}
+					}
+				}
+			}
+		}
+	}
+	QtNodes::GraphicsView::mouseDoubleClickEvent(event);
+}
+
 } // namespace LogicGraph

@@ -9,6 +9,7 @@
 #include "editor/DetailsPanel.h"
 #include "editor/MyBlueprintPanel.h"
 
+#include <UnigineEngine.h>
 #include <UnigineFileSystem.h>
 #include <UnigineLog.h>
 
@@ -29,6 +30,7 @@
 #include <QJsonObject>
 #include <QMenu>
 #include <QMessageBox>
+#include <QProcess>
 #include <QPushButton>
 #include <QShortcut>
 #include <QSplitter>
@@ -128,6 +130,13 @@ Core::BlueprintDocument buildDemoBlueprintDocument()
 	g.addWire(nGetSpeed, QStringLiteral("value"), nCallDelta, QStringLiteral("p_speed"));
 	g.addWire(nGetAxis, QStringLiteral("value"), nCallDelta, QStringLiteral("p_axis"));
 	g.addWire(nCallDelta, QStringLiteral("p_delta"), nTranslate, QStringLiteral("delta"));
+	g.comments.push_back(Core::CommentBox{
+		g.allocateId(),
+		QStringLiteral("Frame Movement"),
+		QPointF(-470.0, -10.0),
+		QSizeF(1080.0, 480.0),
+		QStringLiteral("#2B527A")
+	});
 
 	// Pure helper function tab showcasing Phase 2 Blueprint Functions
 	Core::FunctionGraph fn;
@@ -258,6 +267,7 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	QFont compileFont = compileAct->font();
 	compileFont.setBold(true);
 	compileAct->setFont(compileFont);
+	toolbar->addAction(QStringLiteral("Index Project C#"), this, &LogicGraphWindow::onIndexProjectCSharp);
 	toolbar->addAction(QStringLiteral("Reload Catalogs"), this, &LogicGraphWindow::onReloadCatalogs);
 
 	// Bottom status bar
@@ -311,10 +321,12 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	// Signal wiring
 	connect(m_palette, &NodePaletteWidget::nodeDoubleClicked, this, &LogicGraphWindow::onSpawnNodeAtCenter);
 	connect(m_palette, &NodePaletteWidget::scriptDoubleClicked, this, &LogicGraphWindow::onScriptDoubleClicked);
+	connect(m_palette, &NodePaletteWidget::indexProjectRequested, this, &LogicGraphWindow::onIndexProjectCSharp);
 	connect(m_view, &LogicGraphView::nodeTypeDropped, this, &LogicGraphWindow::onNodeTypeDropped);
 	connect(m_view, &LogicGraphView::variableDropped, this, &LogicGraphWindow::onVariableDropped);
 	connect(m_view, &LogicGraphView::functionDropped, this, &LogicGraphWindow::onFunctionDropped);
 	connect(m_view, &LogicGraphView::draftConnectionDroppedOnCanvas, this, &LogicGraphWindow::onDraftConnectionDropped);
+	connect(m_view, &LogicGraphView::connectionDoubleClicked, this, &LogicGraphWindow::onConnectionDoubleClicked);
 	connect(m_view, &LogicGraphView::csharpFilesDropped, this, &LogicGraphWindow::onCSharpFilesDropped);
 	connect(m_view, &LogicGraphView::graphFileDropped, this, &LogicGraphWindow::onGraphFileDropped);
 
@@ -326,8 +338,12 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	connect(m_compileOutput, &Editor::CompileOutputPanel::diagnosticActivated, this, &LogicGraphWindow::onDiagnosticActivated);
 
 	connect(m_scene, &QtNodes::BasicGraphicsScene::nodeSelected, m_detailsPanel, &Editor::DetailsPanel::inspectNode);
+	connect(m_scene, &Editor::BlueprintGraphicsScene::commentBoxSelected, m_detailsPanel, &Editor::DetailsPanel::inspectCommentBox);
 	connect(m_scene, &QGraphicsScene::selectionChanged, this, [this]() {
-		if (m_scene && m_scene->selectedNodes().empty() && m_graphModel)
+		if (m_scene &&
+			m_scene->selectedNodes().empty() &&
+			m_scene->selectedCommentIds().empty() &&
+			m_graphModel)
 		{
 			if (m_graphModel->activeGraph().isEventGraph)
 				m_detailsPanel->inspectClassSettings();
@@ -366,6 +382,8 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	connect(dupSc, &QShortcut::activated, this, &LogicGraphWindow::onDuplicateSelectedNodes);
 	auto *frameSc = new QShortcut(QKeySequence(Qt::Key_F), m_view, nullptr, nullptr, Qt::WidgetWithChildrenShortcut);
 	connect(frameSc, &QShortcut::activated, this, &LogicGraphWindow::onFrameSelectionOrFit);
+	auto *commentSc = new QShortcut(QKeySequence(Qt::Key_C), m_view, nullptr, nullptr, Qt::WidgetWithChildrenShortcut);
+	connect(commentSc, &QShortcut::activated, this, &LogicGraphWindow::onAddCommentBox);
 
 	rebuildGraphTabs();
 	updateStatusBar();
@@ -374,6 +392,17 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 
 LogicGraphWindow::~LogicGraphWindow()
 {
+	if (m_indexerProcess)
+	{
+		m_indexerProcess->disconnect(this);
+		if (m_indexerProcess->state() != QProcess::NotRunning)
+		{
+			m_indexerProcess->kill();
+			m_indexerProcess->waitForFinished(1000);
+		}
+		delete m_indexerProcess;
+		m_indexerProcess = nullptr;
+	}
 	if (m_graphTabs)
 		m_graphTabs->disconnect(this);
 	if (m_scene)
@@ -417,21 +446,57 @@ LogicGraphWindow::~LogicGraphWindow()
 	m_graphModel.reset();
 }
 
+QString LogicGraphWindow::resolvedProjectDataDir() const
+{
+	if (Unigine::Engine *engine = Unigine::Engine::get())
+	{
+		const QString rawData = QString::fromUtf8(engine->getDataPath());
+		const QString rawApp = QString::fromUtf8(engine->getAppPath());
+		if (!rawData.isEmpty())
+		{
+			QFileInfo fi(rawData);
+			if (fi.isAbsolute() && fi.isDir())
+				return fi.absoluteFilePath();
+			if (!rawApp.isEmpty())
+			{
+				const QString combined = QDir(rawApp).cleanPath(QDir(rawApp).filePath(rawData));
+				if (QDir(combined).exists())
+					return QFileInfo(combined).absoluteFilePath();
+			}
+		}
+		if (!rawApp.isEmpty())
+		{
+			const QString fallback = QDir(rawApp).cleanPath(QDir(rawApp).filePath(QStringLiteral("../data")));
+			if (QDir(fallback).exists())
+				return QFileInfo(fallback).absoluteFilePath();
+		}
+	}
+	const Unigine::String dataRoot = Unigine::FileSystem::getAbsolutePath("");
+	if (!dataRoot.empty())
+		return QFileInfo(QString::fromUtf8(dataRoot.get())).absoluteFilePath();
+	return QDir::currentPath();
+}
+
 QStringList LogicGraphWindow::discoverCatalogDirectories() const
 {
 	QStringList dirs;
+	auto addIfExists = [&](const QString &candidate) {
+		if (candidate.isEmpty())
+			return;
+		const QString abs = QDir(candidate).absolutePath();
+		if (QDir(abs).exists() && !dirs.contains(abs))
+			dirs << abs;
+	};
+
 	const QString modDir = currentModuleDirectory();
 	if (!modDir.isEmpty())
-	{
-		const QString pluginCatalogs = QDir(modDir).filePath(QStringLiteral("catalogs"));
-		if (QDir(pluginCatalogs).exists())
-			dirs << QDir(pluginCatalogs).absolutePath();
-	}
+		addIfExists(QDir(modDir).filePath(QStringLiteral("catalogs")));
 
-	const QString dataCatalogs = QDir(defaultGraphsDirectory()).filePath(QStringLiteral("catalogs"));
-	if (QDir(dataCatalogs).exists() && !dirs.contains(QDir(dataCatalogs).absolutePath()))
-		dirs << QDir(dataCatalogs).absolutePath();
+	const QString dataDir = resolvedProjectDataDir();
+	if (!dataDir.isEmpty())
+		addIfExists(QDir(dataDir).filePath(QStringLiteral("logic_graphs/catalogs")));
 
+	addIfExists(QDir(defaultGraphsDirectory()).filePath(QStringLiteral("catalogs")));
 	return dirs;
 }
 
@@ -439,6 +504,10 @@ QString LogicGraphWindow::defaultGraphsDirectory() const
 {
 	if (!m_currentFilePath.isEmpty())
 		return QFileInfo(m_currentFilePath).absolutePath();
+
+	const QString dataGraphs = QDir(resolvedProjectDataDir()).filePath(QStringLiteral("logic_graphs"));
+	if (QDir(dataGraphs).exists())
+		return dataGraphs;
 
 	const Unigine::String graphsAbs = Unigine::FileSystem::getAbsolutePath("logic_graphs");
 	if (!graphsAbs.empty())
@@ -448,15 +517,7 @@ QString LogicGraphWindow::defaultGraphsDirectory() const
 			return qDir;
 	}
 
-	const Unigine::String dataRoot = Unigine::FileSystem::getAbsolutePath("");
-	if (!dataRoot.empty())
-	{
-		const QString qDir = QString::fromUtf8(dataRoot.get());
-		if (QDir(qDir).exists())
-			return qDir;
-	}
-
-	return QDir::currentPath();
+	return resolvedProjectDataDir();
 }
 
 void LogicGraphWindow::onNewGraph()
@@ -678,6 +739,177 @@ void LogicGraphWindow::onReloadCatalogs()
 	Unigine::Log::message("[LogicGraph] Reloaded %d external catalog file(s) (%d total nodes).\n",
 		count,
 		static_cast<int>(m_graphModel->catalog().allNodes().size()));
+}
+
+void LogicGraphWindow::onIndexProjectCSharp()
+{
+	if (m_indexerProcess && m_indexerProcess->state() != QProcess::NotRunning)
+	{
+		m_compileOutput->appendStatusMessage(QStringLiteral("[Indexer] Project C# indexing is already running..."));
+		return;
+	}
+
+	const QString modDir = currentModuleDirectory();
+	const QString indexerDll = modDir.isEmpty()
+		? QString()
+		: QDir(modDir).filePath(QStringLiteral("tools/UnigineApiIndexer/UnigineApiIndexer.dll"));
+	if (indexerDll.isEmpty() || !QFileInfo::exists(indexerDll))
+	{
+		m_compileOutput->appendStatusMessage(
+			QStringLiteral("[Indexer] UnigineApiIndexer.dll not found at '%1'. Re-run scripts/deploy.ps1.").arg(indexerDll),
+			true);
+		return;
+	}
+
+	Unigine::Engine *engine = Unigine::Engine::get();
+	if (!engine)
+		return;
+	const QString appDir = QDir(QString::fromUtf8(engine->getAppPath())).absolutePath();
+
+	QString engineAsmPath;
+	for (const char *candidate : {"UnigineSharp_double_x64.dll", "UnigineSharp_double_x64d.dll", "UnigineSharp_x64.dll", "UnigineSharp_x64d.dll"})
+	{
+		const QString p = QDir(appDir).filePath(QString::fromLatin1(candidate));
+		if (QFileInfo::exists(p))
+		{
+			engineAsmPath = p;
+			break;
+		}
+	}
+	if (engineAsmPath.isEmpty())
+	{
+		m_compileOutput->appendStatusMessage(
+			QStringLiteral("[Indexer] UnigineSharp*.dll not found in '%1'.").arg(appDir),
+			true);
+		return;
+	}
+
+	QString projAsmPath;
+	const QDir appQDir(appDir);
+	for (const QFileInfo &rc : appQDir.entryInfoList({QStringLiteral("*.runtimeconfig.json")}, QDir::Files))
+	{
+		const QString base = rc.fileName().chopped(QStringLiteral(".runtimeconfig.json").size());
+		if (base.startsWith(QStringLiteral("Unigine"), Qt::CaseInsensitive) ||
+			base.startsWith(QStringLiteral("Editor"), Qt::CaseInsensitive) ||
+			base.startsWith(QStringLiteral("cspropgen"), Qt::CaseInsensitive) ||
+			base.startsWith(QStringLiteral("dotnet"), Qt::CaseInsensitive))
+		{
+			continue;
+		}
+		const QString candidateDll = appQDir.filePath(base + QStringLiteral(".dll"));
+		if (QFileInfo::exists(candidateDll))
+		{
+			projAsmPath = candidateDll;
+			break;
+		}
+	}
+	if (projAsmPath.isEmpty())
+	{
+		m_compileOutput->appendStatusMessage(
+			QStringLiteral("[Indexer] Project .NET assembly not found in '%1'. Build the C# project first.").arg(appDir),
+			true);
+		return;
+	}
+
+	const QString catalogOutDir = QDir(resolvedProjectDataDir()).filePath(QStringLiteral("logic_graphs/catalogs"));
+	QDir().mkpath(catalogOutDir);
+	const QString outJsonPath = QDir(catalogOutDir).filePath(QStringLiteral("project_api.json"));
+
+	if (m_indexerProcess)
+	{
+		m_indexerProcess->deleteLater();
+		m_indexerProcess = nullptr;
+	}
+	m_indexerProcess = new QProcess(this);
+	m_indexerProcess->setProcessChannelMode(QProcess::MergedChannels);
+
+	connect(m_indexerProcess, &QProcess::finished, this, [this, outJsonPath](int exitCode, QProcess::ExitStatus exitStatus) {
+		const QString output = m_indexerProcess ? QString::fromUtf8(m_indexerProcess->readAllStandardOutput()).trimmed() : QString();
+		if (exitStatus == QProcess::NormalExit && exitCode == 0)
+		{
+			if (!output.isEmpty())
+			{
+				m_compileOutput->appendStatusMessage(QStringLiteral("[Indexer] ") + output);
+				Unigine::Log::message("[LogicGraph] %s\n", output.toUtf8().constData());
+			}
+			onReloadCatalogs();
+			if (m_palette)
+				m_palette->refreshProjectScripts();
+		}
+		else
+		{
+			const QString msg = QStringLiteral("[Indexer] Failed (exit %1): %2")
+				.arg(exitCode)
+				.arg(output.isEmpty() ? outJsonPath : output);
+			m_compileOutput->appendStatusMessage(msg, true);
+			Unigine::Log::error("[LogicGraph] %s\n", msg.toUtf8().constData());
+		}
+	});
+
+	m_compileOutput->appendStatusMessage(QStringLiteral("[Indexer] Scanning %1...").arg(QFileInfo(projAsmPath).fileName()));
+	m_indexerProcess->start(
+		QStringLiteral("dotnet"),
+		{
+			QStringLiteral("exec"),
+			indexerDll,
+			QStringLiteral("--assembly"),
+			engineAsmPath,
+			QStringLiteral("--project-assembly"),
+			projAsmPath,
+			QStringLiteral("--project-only"),
+			QStringLiteral("--out"),
+			outJsonPath
+		});
+}
+
+void LogicGraphWindow::onConnectionDoubleClicked(QtNodes::ConnectionId const &connectionId, const QPointF &scenePos)
+{
+	if (!m_graphModel)
+		return;
+	const QtNodes::NodeId rid = m_graphModel->insertRerouteOnConnection(connectionId, scenePos);
+	if (rid != QtNodes::InvalidNodeId)
+	{
+		if (m_scene)
+		{
+			m_scene->clearSelection();
+			if (auto *ngo = m_scene->nodeGraphicsObject(rid))
+				ngo->setSelected(true);
+		}
+		updateStatusBar();
+	}
+}
+
+void LogicGraphWindow::onAddCommentBox()
+{
+	if (!m_scene || !m_graphModel)
+		return;
+
+	QRectF boxRect;
+	const auto selected = m_scene->selectedNodes();
+	if (!selected.empty())
+	{
+		for (QtNodes::NodeGraphicsObject *ngo : selected)
+		{
+			if (ngo)
+				boxRect |= ngo->sceneBoundingRect();
+		}
+		boxRect = boxRect.adjusted(-36.0, -52.0, 36.0, 36.0);
+	}
+	else
+	{
+		const QPointF center = m_view
+			? m_view->mapToScene(m_view->viewport()->rect().center())
+			: QPointF(0.0, 0.0);
+		boxRect = QRectF(center.x() - 200.0, center.y() - 130.0, 400.0, 260.0);
+	}
+
+	const quint64 cid = m_graphModel->addCommentBox(
+		QStringLiteral("Comment"),
+		boxRect.topLeft(),
+		boxRect.size(),
+		QStringLiteral("#3B4A62"));
+	m_scene->selectCommentBox(cid);
+	m_detailsPanel->inspectCommentBox(cid);
 }
 
 void LogicGraphWindow::onSpawnNodeAtCenter(const QString &descriptorId)

@@ -271,6 +271,36 @@ void registerFlowNodes(NodeCatalog &catalog)
 		false,
 		false,
 		{PinDescriptor::execIn()}));
+
+	catalog.registerNode(makeEmitterNode(
+		QStringLiteral("core.reroute.exec"),
+		QStringLiteral("Reroute (Exec)"),
+		QStringLiteral("Flow Control"),
+		kColorFlow,
+		false,
+		false,
+		{
+			PinDescriptor::execIn(QStringLiteral("exec"), QString()),
+			PinDescriptor::execOut(QStringLiteral("exec"), QString())
+		},
+		{},
+		QStringLiteral("Compact execution wire reroute node (emits zero C# overhead).")));
+
+	QJsonObject dataRerouteProps;
+	dataRerouteProps[QStringLiteral("typeId")] = QStringLiteral("core.wildcard");
+	catalog.registerNode(makeEmitterNode(
+		QStringLiteral("core.reroute.data"),
+		QStringLiteral("Reroute"),
+		QStringLiteral("Flow Control"),
+		kColorFlow,
+		true,
+		false,
+		{
+			PinDescriptor::dataIn(QStringLiteral("in"), QString(), QStringLiteral("core.wildcard")),
+			PinDescriptor::dataOut(QStringLiteral("out"), QString(), QStringLiteral("core.wildcard"))
+		},
+		dataRerouteProps,
+		QStringLiteral("Compact data wire reroute node (specializes automatically and emits zero C# overhead).")));
 }
 
 void registerVariableNodes(NodeCatalog &catalog)

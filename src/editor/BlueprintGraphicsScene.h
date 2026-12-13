@@ -3,13 +3,20 @@
 #include <QtNodes/BasicGraphicsScene>
 #include <QtNodes/Definitions>
 
+#include <QHash>
 #include <QPoint>
 #include <QPointF>
+#include <QPointer>
+
+#include <vector>
+
+class QKeyEvent;
 
 namespace LogicGraph::Editor
 {
 
 class BlueprintGraphModel;
+class CommentBoxGraphicsItem;
 
 class BlueprintGraphicsScene final : public QtNodes::BasicGraphicsScene
 {
@@ -27,7 +34,19 @@ public:
 		QtNodes::PortType srcPortType,
 		QtNodes::PortIndex srcPortIndex);
 
+	void syncCommentBoxes();
+	std::vector<quint64> selectedCommentIds() const;
+	void selectCommentBox(quint64 commentId);
+	void deleteSelectedCommentBoxes();
+
+Q_SIGNALS:
+	void commentBoxSelected(quint64 commentId);
+
+protected:
+	void keyPressEvent(QKeyEvent *event) override;
+
 private:
+	void onAfterModelReset();
 	QMenu *buildActionMenu(
 		QPointF const scenePos,
 		QtNodes::NodeId srcNodeId,
@@ -44,6 +63,7 @@ private:
 		QtNodes::PortIndex srcPortIndex);
 
 	BlueprintGraphModel &m_bpModel;
+	QHash<quint64, QPointer<CommentBoxGraphicsItem>> m_commentItems;
 };
 
 } // namespace LogicGraph::Editor

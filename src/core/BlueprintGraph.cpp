@@ -509,6 +509,15 @@ std::vector<PinDescriptor> BlueprintDocument::resolveNodePins(
 			resolved.push_back(PinDescriptor::execIn());
 		}
 	}
+	else if (node.descriptorId == QStringLiteral("core.reroute.data"))
+	{
+		QString resolvedType = node.properties.value(QStringLiteral("typeId")).toString();
+		if (resolvedType.isEmpty())
+			resolvedType = QStringLiteral("core.wildcard");
+		resolved.clear();
+		resolved.push_back(PinDescriptor::dataIn(QStringLiteral("in"), QString(), resolvedType));
+		resolved.push_back(PinDescriptor::dataOut(QStringLiteral("out"), QString(), resolvedType));
+	}
 	else if (node.descriptorId == QStringLiteral("core.func.call"))
 	{
 		resolved.clear();

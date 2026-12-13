@@ -54,6 +54,7 @@ public Q_SLOTS:
 Q_SIGNALS:
 	void nodeDoubleClicked(const QString &descriptorId);
 	void scriptDoubleClicked(const QString &scriptFilePath);
+	void indexProjectRequested();
 
 private Q_SLOTS:
 	void onNodeFilterChanged(const QString &text);

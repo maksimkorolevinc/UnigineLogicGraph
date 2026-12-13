@@ -181,8 +181,14 @@ NodePaletteWidget::NodePaletteWidget(
 	refreshBtn->setFixedHeight(24);
 	connect(refreshBtn, &QPushButton::clicked, this, &NodePaletteWidget::refreshProjectScripts);
 
+	auto *indexBtn = new QPushButton(QStringLiteral("Index C#"), scriptsTab);
+	indexBtn->setToolTip(QStringLiteral("Index compiled C# project components into Blueprint nodes"));
+	indexBtn->setFixedHeight(24);
+	connect(indexBtn, &QPushButton::clicked, this, &NodePaletteWidget::indexProjectRequested);
+
 	scriptTopRow->addWidget(m_scriptSearchBox, 1);
 	scriptTopRow->addWidget(refreshBtn);
+	scriptTopRow->addWidget(indexBtn);
 
 	m_scriptTree = new DraggableScriptTree(scriptsTab);
 

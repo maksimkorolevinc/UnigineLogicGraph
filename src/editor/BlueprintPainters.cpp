@@ -92,6 +92,55 @@ void BlueprintNodePainter::paint(QPainter *painter, QtNodes::NodeGraphicsObject 
 	const QtNodes::NodeId nodeId = ngo.nodeId();
 	QtNodes::AbstractNodeGeometry &geometry = ngo.nodeScene()->nodeGeometry();
 	const QSize size = geometry.size(nodeId);
+
+	if (bpModel && bpModel->isRerouteNode(nodeId))
+	{
+		const QPointF pIn = geometry.portPosition(nodeId, QtNodes::PortType::In, 0);
+		const QPointF pOut = geometry.portPosition(nodeId, QtNodes::PortType::Out, 0);
+		const auto dataType = model.portData(nodeId, QtNodes::PortType::Out, 0, QtNodes::PortRole::DataType)
+								  .value<QtNodes::NodeDataType>();
+		const QColor pinColor = colorForType(bpModel, dataType.id);
+		const bool isExec = (dataType.id == QStringLiteral("core.exec"));
+		const double midY = (pIn.y() + pOut.y()) * 0.5;
+		const QRectF pill(0.0, midY - 10.0, size.width(), 20.0);
+
+		painter->save();
+		painter->setRenderHint(QPainter::Antialiasing, true);
+
+		QColor bg(28, 32, 39, 238);
+		if (ngo.nodeState().hovered())
+			bg = bg.lighter(118);
+		const QColor border = ngo.isSelected() ? QColor(78, 168, 255) : pinColor;
+		const double borderW = ngo.isSelected() ? 2.2 : 1.5;
+
+		painter->setPen(QPen(border, borderW));
+		painter->setBrush(bg);
+		painter->drawRoundedRect(pill, 10.0, 10.0);
+
+		painter->setPen(Qt::NoPen);
+		painter->setBrush(pinColor);
+		painter->drawEllipse(QPointF(size.width() * 0.5, midY), 3.2, 3.2);
+
+		const bool inConn = !model.connections(nodeId, QtNodes::PortType::In, 0).empty();
+		const bool outConn = !model.connections(nodeId, QtNodes::PortType::Out, 0).empty();
+		if (isExec)
+		{
+			drawExecArrow(painter, pIn, 1.0, inConn, pinColor);
+			drawExecArrow(painter, pOut, 1.0, outConn, pinColor);
+		}
+		else
+		{
+			drawDataPinCircle(painter, pIn, 1.0, inConn, pinColor);
+			drawDataPinCircle(painter, pOut, 1.0, outConn, pinColor);
+		}
+
+		if (ngo.nodeState().connectionForReaction())
+			ngo.nodeState().resetConnectionForReaction();
+
+		painter->restore();
+		return;
+	}
+
 	const QRectF boundary(0.0, 0.0, size.width(), size.height());
 	constexpr double kRadius = 6.0;
 

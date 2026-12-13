@@ -11,6 +11,7 @@
 
 #include <memory>
 
+class QProcess;
 class QTabBar;
 
 namespace LogicGraph
@@ -46,6 +47,8 @@ public Q_SLOTS:
 	void onSpawnDemoBlueprint();
 	void onCompileBlueprint();
 	void onReloadCatalogs();
+	void onIndexProjectCSharp();
+	void onAddCommentBox();
 
 	void onSpawnNodeAtCenter(const QString &descriptorId);
 	void onNodeTypeDropped(const QString &descriptorId, const QPointF &scenePos);
@@ -63,6 +66,7 @@ public Q_SLOTS:
 	void onGraphFileDropped(const QString &filePath);
 	void onDiagnosticActivated(const QString &graphId, QtNodes::NodeId nodeId);
 	void onSwitchActiveGraph(const QString &graphId);
+	void onConnectionDoubleClicked(QtNodes::ConnectionId const &connectionId, const QPointF &scenePos);
 	void onDuplicateSelectedNodes();
 	void onFrameSelectionOrFit();
 
@@ -71,6 +75,7 @@ private:
 	bool saveToFile(const QString &filePath);
 	bool loadFromFile(const QString &filePath);
 	QString defaultGraphsDirectory() const;
+	QString resolvedProjectDataDir() const;
 	QStringList discoverCatalogDirectories() const;
 	void spawnVariableAccessMenu(const QString &variableId, const QPointF &scenePos, const QPoint &globalPos);
 	void updateStatusBar();
@@ -87,6 +92,7 @@ private:
 	QWidget *m_leftSidebar = nullptr;
 	QLabel *m_statusLabel = nullptr;
 	QLabel *m_zoomLabel = nullptr;
+	QProcess *m_indexerProcess = nullptr;
 	QString m_currentFilePath;
 };
 
