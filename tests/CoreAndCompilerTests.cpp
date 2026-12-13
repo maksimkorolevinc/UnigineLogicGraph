@@ -66,6 +66,16 @@ void testTypeSystem()
 		== QStringLiteral("new Vec3(0.0, 1.5, -2.0)"));
 	LG_CHECK(types.formatLiteralCSharp(QStringLiteral("unigine.input_key"), QStringLiteral("SPACE"))
 		== QStringLiteral("Input.KEY.SPACE"));
+	LG_CHECK(types.formatLiteralCSharp(QStringLiteral("unigine.fvec3"), QJsonArray{1, 2.5, -3})
+		== QStringLiteral("new vec3(1.0f, 2.5f, -3.0f)"));
+
+	// TypeRegistry JSON round-trip
+	const QJsonObject typesJson = types.saveToJson();
+	TypeRegistry reloadedTypes;
+	QString err;
+	LG_CHECK(reloadedTypes.loadFromJson(typesJson, &err));
+	LG_CHECK(reloadedTypes.allTypes().size() == types.allTypes().size());
+	LG_CHECK(reloadedTypes.canConnect(QStringLiteral("unigine.fvec3"), QStringLiteral("unigine.vec3")));
 }
 
 void testNodeCatalogRoundTripAndSearch()
@@ -292,16 +302,104 @@ QString testEndToEndCompile()
 	return res.generatedCode;
 }
 
+QString testApiCatalogLoadAndCompile(const QString &catalogPath)
+{
+	QFile f(catalogPath);
+	LG_CHECK(f.open(QIODevice::ReadOnly));
+	QJsonParseError perr{};
+	const QJsonDocument doc = QJsonDocument::fromJson(f.readAll(), &perr);
+	LG_CHECK(perr.error == QJsonParseError::NoError && doc.isObject());
+
+	TypeRegistry types = TypeRegistry::createDefault();
+	NodeCatalog catalog;
+	registerCoreNodes(catalog);
+
+	QString err;
+	LG_CHECK(types.loadFromJson(doc.object(), &err));
+	LG_CHECK(catalog.loadFromJson(doc.object(), &err));
+	LG_CHECK(catalog.allNodes().size() >= 150);
+	LG_CHECK(types.isSubtypeOf(QStringLiteral("unigine.light_omni"), QStringLiteral("unigine.node")));
+	LG_CHECK(types.isSubtypeOf(QStringLiteral("unigine.light_omni"), QStringLiteral("unigine.light")));
+
+	BlueprintDocument bp;
+	bp.className = QStringLiteral("SampleApiBlueprint");
+	bp.variables = {
+		{QStringLiteral("v_light"), QStringLiteral("spotLight"), QStringLiteral("unigine.light_omni"), QJsonValue(), true, QStringLiteral("Scene"), QString()},
+		{QStringLiteral("v_body"), QStringLiteral("rigidBody"), QStringLiteral("unigine.body_rigid"), QJsonValue(), true, QStringLiteral("Physics"), QString()},
+		{QStringLiteral("v_sound"), QStringLiteral("sfx"), QStringLiteral("unigine.sound_source"), QJsonValue(), true, QStringLiteral("Audio"), QString()}
+	};
+
+	FunctionGraph &g = bp.eventGraph();
+	const quint64 nInit = g.addNode(QStringLiteral("core.event.init"));
+	const quint64 nGetLight = g.addNode(QStringLiteral("core.var.get"), {}, {{QStringLiteral("variableId"), QStringLiteral("v_light")}});
+	const quint64 nSetIntensity = g.addNode(QStringLiteral("api.unigine.light.set_intensity"));
+	if (auto *n = g.findNode(nSetIntensity))
+		n->pinDefaultValues.insert(QStringLiteral("value"), 4.5);
+
+	const quint64 nGetBody = g.addNode(QStringLiteral("core.var.get"), {}, {{QStringLiteral("variableId"), QStringLiteral("v_body")}});
+	const quint64 nAddImpulse = g.addNode(QStringLiteral("api.unigine.body_rigid.add_linear_impulse"));
+	if (auto *n = g.findNode(nAddImpulse))
+		n->pinDefaultValues.insert(QStringLiteral("impulse"), QJsonArray{0.0, 0.0, 12.0});
+
+	const quint64 nGetSound = g.addNode(QStringLiteral("core.var.get"), {}, {{QStringLiteral("variableId"), QStringLiteral("v_sound")}});
+	const quint64 nPlaySound = g.addNode(QStringLiteral("api.unigine.sound_source.play"));
+
+	// LightOmni -> Light subtype pin compatibility!
+	g.addWire(nInit, QStringLiteral("exec"), nSetIntensity, QStringLiteral("exec"));
+	g.addWire(nGetLight, QStringLiteral("value"), nSetIntensity, QStringLiteral("target"));
+	g.addWire(nSetIntensity, QStringLiteral("exec"), nAddImpulse, QStringLiteral("exec"));
+	g.addWire(nGetBody, QStringLiteral("value"), nAddImpulse, QStringLiteral("target"));
+	g.addWire(nAddImpulse, QStringLiteral("exec"), nPlaySound, QStringLiteral("exec"));
+	g.addWire(nGetSound, QStringLiteral("value"), nPlaySound, QStringLiteral("target"));
+
+	const CSharpComponentBackend backend;
+	const CompileResult res = backend.compile(bp, types, catalog);
+	if (!res.ok)
+	{
+		for (const CompileDiagnostic &d : res.diagnostics)
+			std::cerr << "API CompileDiagnostic: " << d.message.toStdString() << "\n";
+	}
+	LG_CHECK(res.ok);
+	LG_CHECK(res.generatedCode.contains(QStringLiteral("public Unigine.LightOmni spotLight = null;")));
+	LG_CHECK(res.generatedCode.contains(QStringLiteral("(spotLight).Intensity = 4.5f;")));
+	LG_CHECK(res.generatedCode.contains(QStringLiteral("(rigidBody).AddLinearImpulse(new vec3(0.0f, 0.0f, 12.0f));")));
+	LG_CHECK(res.generatedCode.contains(QStringLiteral("(sfx).Play();")));
+	return res.generatedCode;
+}
+
 } // namespace
 
 int main(int argc, char *argv[])
 {
 	QString emitPath;
+	QString catalogPath;
+	QString emitApiPath;
 	for (int i = 1; i + 1 < argc; ++i)
 	{
-		if (QString::fromLocal8Bit(argv[i]) == QStringLiteral("--emit-cs"))
+		const QString arg = QString::fromLocal8Bit(argv[i]);
+		if (arg == QStringLiteral("--emit-cs"))
 			emitPath = QString::fromLocal8Bit(argv[i + 1]);
+		else if (arg == QStringLiteral("--catalog"))
+			catalogPath = QString::fromLocal8Bit(argv[i + 1]);
+		else if (arg == QStringLiteral("--emit-api-cs"))
+			emitApiPath = QString::fromLocal8Bit(argv[i + 1]);
 	}
+
+	auto writeTextFile = [](const QString &path, const QString &text) -> bool {
+		const QFileInfo fi(path);
+		QDir().mkpath(fi.absolutePath());
+		QFile outFile(path);
+		if (!outFile.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text))
+		{
+			std::cerr << "Failed to open output path: " << path.toStdString()
+				<< " (" << outFile.errorString().toStdString() << ")\n";
+			return false;
+		}
+		QTextStream ts(&outFile);
+		ts.setEncoding(QStringConverter::Utf8);
+		ts << text;
+		return true;
+	};
 
 	try
 	{
@@ -310,24 +408,19 @@ int main(int argc, char *argv[])
 		testDocumentJsonRoundTrip();
 		testPureCycleDetection();
 		const QString generatedCs = testEndToEndCompile();
+		if (!emitPath.isEmpty() && !writeTextFile(emitPath, generatedCs))
+			return 2;
 
-		if (!emitPath.isEmpty())
+		int passed = 5;
+		if (!catalogPath.isEmpty())
 		{
-			const QFileInfo fi(emitPath);
-			QDir().mkpath(fi.absolutePath());
-			QFile outFile(emitPath);
-			if (!outFile.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text))
-			{
-				std::cerr << "Failed to open --emit-cs path: " << emitPath.toStdString()
-					<< " (" << outFile.errorString().toStdString() << ")\n";
+			const QString apiCs = testApiCatalogLoadAndCompile(catalogPath);
+			if (!emitApiPath.isEmpty() && !writeTextFile(emitApiPath, apiCs))
 				return 2;
-			}
-			QTextStream ts(&outFile);
-			ts.setEncoding(QStringConverter::Utf8);
-			ts << generatedCs;
+			++passed;
 		}
 
-		std::cout << "All 5 LogicGraphCoreTests passed.\n";
+		std::cout << "All " << passed << " LogicGraphCoreTests passed.\n";
 		return 0;
 	}
 	catch (const std::exception &ex)

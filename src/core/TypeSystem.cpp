@@ -334,18 +334,168 @@ QString TypeRegistry::formatLiteralCSharp(const TypeId &typeId, const QJsonValue
 		return fallback;
 	}
 
-	if (typeId == QStringLiteral("unigine.input_key"))
+	if (typeId == QStringLiteral("unigine.fvec2"))
 	{
-		QString keyName = value.toString().trimmed();
-		if (keyName.startsWith(QStringLiteral("Input.KEY.")))
-			keyName = keyName.mid(10);
+		std::vector<double> c;
+		if (extractComponents(value, 2, c))
+			return QStringLiteral("new vec2(%1, %2)")
+				.arg(formatInvariantFloat(c[0]), formatInvariantFloat(c[1]));
+		return fallback;
+	}
+
+	if (typeId == QStringLiteral("unigine.fvec3"))
+	{
+		std::vector<double> c;
+		if (extractComponents(value, 3, c))
+			return QStringLiteral("new vec3(%1, %2, %3)")
+				.arg(formatInvariantFloat(c[0]), formatInvariantFloat(c[1]), formatInvariantFloat(c[2]));
+		return fallback;
+	}
+
+	if (typeId == QStringLiteral("unigine.fvec4"))
+	{
+		std::vector<double> c;
+		if (extractComponents(value, 4, c))
+			return QStringLiteral("new vec4(%1, %2, %3, %4)")
+				.arg(formatInvariantFloat(c[0]), formatInvariantFloat(c[1]), formatInvariantFloat(c[2]), formatInvariantFloat(c[3]));
+		return fallback;
+	}
+
+	if (typeId == QStringLiteral("unigine.ivec2"))
+	{
+		std::vector<double> c;
+		if (extractComponents(value, 2, c))
+			return QStringLiteral("new ivec2(%1, %2)")
+				.arg(QString::number(static_cast<int>(std::llround(c[0]))), QString::number(static_cast<int>(std::llround(c[1]))));
+		return fallback;
+	}
+
+	if (typeId == QStringLiteral("unigine.ivec3"))
+	{
+		std::vector<double> c;
+		if (extractComponents(value, 3, c))
+			return QStringLiteral("new ivec3(%1, %2, %3)")
+				.arg(QString::number(static_cast<int>(std::llround(c[0]))), QString::number(static_cast<int>(std::llround(c[1]))), QString::number(static_cast<int>(std::llround(c[2]))));
+		return fallback;
+	}
+
+	if (desc && desc->valueEditorKind == QStringLiteral("enum") && !desc->csharpType.isEmpty())
+	{
+		QString enumMember = value.toString().trimmed();
+		const QString prefix = desc->csharpType + QLatin1Char('.');
+		if (enumMember.startsWith(prefix))
+			enumMember = enumMember.mid(prefix.size());
 		static const QRegularExpression validIdent(QStringLiteral("^[A-Za-z_][A-Za-z0-9_]*$"));
-		if (validIdent.match(keyName).hasMatch())
-			return QStringLiteral("Input.KEY.%1").arg(keyName);
+		if (validIdent.match(enumMember).hasMatch())
+			return prefix + enumMember;
 		return fallback;
 	}
 
 	return fallback;
+}
+
+QJsonObject TypeRegistry::saveToJson() const
+{
+	QJsonArray typesArr;
+	for (const TypeId &id : m_order)
+	{
+		const TypeDescriptor *td = findType(id);
+		if (!td)
+			continue;
+
+		QJsonObject obj;
+		obj[QStringLiteral("id")] = td->id;
+		obj[QStringLiteral("displayName")] = td->displayName;
+		if (!td->csharpType.isEmpty())
+			obj[QStringLiteral("csharpType")] = td->csharpType;
+		if (!td->defaultCSharpLiteral.isEmpty())
+			obj[QStringLiteral("defaultCSharpLiteral")] = td->defaultCSharpLiteral;
+		if (!td->colorHex.isEmpty())
+			obj[QStringLiteral("colorHex")] = td->colorHex;
+		if (!td->parentTypeId.isEmpty())
+			obj[QStringLiteral("parentTypeId")] = td->parentTypeId;
+		if (td->isExec)
+			obj[QStringLiteral("isExec")] = true;
+		if (td->isWildcard)
+			obj[QStringLiteral("isWildcard")] = true;
+		if (!td->valueEditorKind.isEmpty())
+			obj[QStringLiteral("valueEditorKind")] = td->valueEditorKind;
+		typesArr.append(obj);
+	}
+
+	QJsonArray coercionsArr;
+	for (const CoercionRule &rule : m_coercions)
+	{
+		QJsonObject obj;
+		obj[QStringLiteral("fromType")] = rule.fromType;
+		obj[QStringLiteral("toType")] = rule.toType;
+		obj[QStringLiteral("csharpTemplate")] = rule.csharpTemplate;
+		coercionsArr.append(obj);
+	}
+
+	QJsonObject root;
+	root[QStringLiteral("schemaVersion")] = 1;
+	root[QStringLiteral("types")] = typesArr;
+	root[QStringLiteral("coercions")] = coercionsArr;
+	return root;
+}
+
+bool TypeRegistry::loadFromJson(const QJsonObject &root, QString *errorOut)
+{
+	if (root.contains(QStringLiteral("types")))
+	{
+		if (!root.value(QStringLiteral("types")).isArray())
+		{
+			if (errorOut)
+				*errorOut = QStringLiteral("'types' must be an array");
+			return false;
+		}
+		const QJsonArray arr = root.value(QStringLiteral("types")).toArray();
+		for (const QJsonValue &v : arr)
+		{
+			const QJsonObject obj = v.toObject();
+			TypeDescriptor td;
+			td.id = obj.value(QStringLiteral("id")).toString();
+			if (td.id.isEmpty())
+			{
+				if (errorOut)
+					*errorOut = QStringLiteral("Type descriptor missing 'id'");
+				return false;
+			}
+			td.displayName = obj.value(QStringLiteral("displayName")).toString(td.id);
+			td.csharpType = obj.value(QStringLiteral("csharpType")).toString();
+			td.defaultCSharpLiteral = obj.value(QStringLiteral("defaultCSharpLiteral")).toString();
+			td.colorHex = obj.value(QStringLiteral("colorHex")).toString(QStringLiteral("#9AA4B4"));
+			td.parentTypeId = obj.value(QStringLiteral("parentTypeId")).toString();
+			td.isExec = obj.value(QStringLiteral("isExec")).toBool(false);
+			td.isWildcard = obj.value(QStringLiteral("isWildcard")).toBool(false);
+			td.valueEditorKind = obj.value(QStringLiteral("valueEditorKind")).toString();
+			registerType(std::move(td));
+		}
+	}
+
+	if (root.contains(QStringLiteral("coercions")))
+	{
+		if (!root.value(QStringLiteral("coercions")).isArray())
+		{
+			if (errorOut)
+				*errorOut = QStringLiteral("'coercions' must be an array");
+			return false;
+		}
+		const QJsonArray arr = root.value(QStringLiteral("coercions")).toArray();
+		for (const QJsonValue &v : arr)
+		{
+			const QJsonObject obj = v.toObject();
+			CoercionRule rule;
+			rule.fromType = obj.value(QStringLiteral("fromType")).toString();
+			rule.toType = obj.value(QStringLiteral("toType")).toString();
+			rule.csharpTemplate = obj.value(QStringLiteral("csharpTemplate")).toString();
+			if (!rule.fromType.isEmpty() && !rule.toType.isEmpty() && !rule.csharpTemplate.isEmpty())
+				registerCoercion(std::move(rule));
+		}
+	}
+
+	return true;
 }
 
 TypeRegistry TypeRegistry::createDefault()
@@ -532,11 +682,77 @@ TypeRegistry TypeRegistry::createDefault()
 		QStringLiteral("enum")
 	});
 
+	reg.registerType({
+		QStringLiteral("unigine.fvec2"),
+		QStringLiteral("vec2"),
+		QStringLiteral("vec2"),
+		QStringLiteral("vec2.ZERO"),
+		QStringLiteral("#F5D042"),
+		{},
+		false,
+		false,
+		QStringLiteral("vec2")
+	});
+
+	reg.registerType({
+		QStringLiteral("unigine.fvec3"),
+		QStringLiteral("vec3"),
+		QStringLiteral("vec3"),
+		QStringLiteral("vec3.ZERO"),
+		QStringLiteral("#F5C428"),
+		{},
+		false,
+		false,
+		QStringLiteral("vec3")
+	});
+
+	reg.registerType({
+		QStringLiteral("unigine.fvec4"),
+		QStringLiteral("vec4"),
+		QStringLiteral("vec4"),
+		QStringLiteral("vec4.ZERO"),
+		QStringLiteral("#E8AA20"),
+		{},
+		false,
+		false,
+		QStringLiteral("vec4")
+	});
+
+	reg.registerType({
+		QStringLiteral("unigine.ivec2"),
+		QStringLiteral("ivec2"),
+		QStringLiteral("ivec2"),
+		QStringLiteral("ivec2.ZERO"),
+		QStringLiteral("#42D9B8"),
+		{},
+		false,
+		false,
+		QString()
+	});
+
+	reg.registerType({
+		QStringLiteral("unigine.ivec3"),
+		QStringLiteral("ivec3"),
+		QStringLiteral("ivec3"),
+		QStringLiteral("ivec3.ZERO"),
+		QStringLiteral("#42D9B8"),
+		{},
+		false,
+		false,
+		QString()
+	});
+
 	// Standard automatic coercions
 	reg.registerCoercion({QStringLiteral("core.int"), QStringLiteral("core.float"), QStringLiteral("(float)({0})")});
 	reg.registerCoercion({QStringLiteral("core.int"), QStringLiteral("core.double"), QStringLiteral("(double)({0})")});
 	reg.registerCoercion({QStringLiteral("core.float"), QStringLiteral("core.double"), QStringLiteral("(double)({0})")});
 	reg.registerCoercion({QStringLiteral("core.double"), QStringLiteral("core.float"), QStringLiteral("(float)({0})")});
+	reg.registerCoercion({QStringLiteral("unigine.vec2"), QStringLiteral("unigine.fvec2"), QStringLiteral("new vec2({0})")});
+	reg.registerCoercion({QStringLiteral("unigine.fvec2"), QStringLiteral("unigine.vec2"), QStringLiteral("new Vec2({0})")});
+	reg.registerCoercion({QStringLiteral("unigine.vec3"), QStringLiteral("unigine.fvec3"), QStringLiteral("new vec3({0})")});
+	reg.registerCoercion({QStringLiteral("unigine.fvec3"), QStringLiteral("unigine.vec3"), QStringLiteral("new Vec3({0})")});
+	reg.registerCoercion({QStringLiteral("unigine.vec4"), QStringLiteral("unigine.fvec4"), QStringLiteral("new vec4({0})")});
+	reg.registerCoercion({QStringLiteral("unigine.fvec4"), QStringLiteral("unigine.vec4"), QStringLiteral("new Vec4({0})")});
 
 	reg.registerCoercion({
 		QStringLiteral("core.int"),
@@ -560,6 +776,11 @@ TypeRegistry TypeRegistry::createDefault()
 	});
 	reg.registerCoercion({
 		QStringLiteral("unigine.vec3"),
+		QStringLiteral("core.string"),
+		QStringLiteral("({0}).ToString()")
+	});
+	reg.registerCoercion({
+		QStringLiteral("unigine.fvec3"),
 		QStringLiteral("core.string"),
 		QStringLiteral("({0}).ToString()")
 	});

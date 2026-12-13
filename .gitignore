@@ -2,6 +2,8 @@
 /build/
 /out/
 /cmake-build-*/
+tools/**/bin/
+tools/**/obj/
 
 # IDE / Editor files
 /.vs/

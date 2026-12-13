@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QJsonObject>
 #include <QJsonValue>
 #include <QString>
 
@@ -45,6 +46,9 @@ public:
 
 	QString formatCoercionCSharp(const TypeId &fromType, const TypeId &toType, const QString &expr) const;
 	QString formatLiteralCSharp(const TypeId &typeId, const QJsonValue &value) const;
+
+	QJsonObject saveToJson() const;
+	bool loadFromJson(const QJsonObject &root, QString *errorOut = nullptr);
 
 	static TypeRegistry createDefault();
 
