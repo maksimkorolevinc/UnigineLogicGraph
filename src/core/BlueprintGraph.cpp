@@ -1,8 +1,14 @@
 #include "BlueprintGraph.h"
 
+#include <QHash>
 #include <QJsonArray>
+#include <QLocale>
+#include <QRegularExpression>
+#include <QStringList>
+#include <QUuid>
 
 #include <algorithm>
+#include <vector>
 
 namespace LogicGraph::Core
 {
@@ -607,6 +613,310 @@ std::optional<BlueprintDocument> BlueprintDocument::fromJson(const QJsonObject &
 		eg.name = QStringLiteral("EventGraph");
 		eg.isEventGraph = true;
 		doc.graphs.push_back(std::move(eg));
+	}
+
+	return doc;
+}
+
+std::optional<BlueprintDocument> BlueprintDocument::fromLegacyV1Json(
+	const QJsonObject &json,
+	const NodeCatalog &catalog,
+	const QString &fallbackClassName,
+	QString *summaryOut)
+{
+	const QJsonValue nodesVal = json.value(QStringLiteral("nodes"));
+	if (!nodesVal.isArray())
+		return std::nullopt;
+
+	auto sanitizeIdent = [](QString raw, const QString &fallback) -> QString {
+		raw.replace(QRegularExpression(QStringLiteral("[^A-Za-z0-9_]+")), QStringLiteral("_"));
+		raw = raw.trimmed();
+		while (raw.startsWith(QLatin1Char('_')))
+			raw.remove(0, 1);
+		if (raw.isEmpty())
+			return fallback;
+		if (raw[0].isDigit())
+			raw.prepend(QLatin1Char('_'));
+		return raw;
+	};
+
+	auto mapLegacyType = [](const QString &csType) -> QString {
+		const QString t = csType.trimmed().toLower();
+		if (t == QStringLiteral("double"))
+			return QStringLiteral("core.double");
+		if (t == QStringLiteral("int"))
+			return QStringLiteral("core.int");
+		if (t == QStringLiteral("bool"))
+			return QStringLiteral("core.bool");
+		if (t == QStringLiteral("string"))
+			return QStringLiteral("core.string");
+		if (t == QStringLiteral("vec3") || t == QStringLiteral("dvec3"))
+			return QStringLiteral("unigine.vec3");
+		if (t == QStringLiteral("node"))
+			return QStringLiteral("unigine.node");
+		return QStringLiteral("core.float");
+	};
+
+	auto parseLegacyInitial = [](const QString &typeId, const QString &raw) -> QJsonValue {
+		QString s = raw.trimmed();
+		if (typeId == QStringLiteral("core.bool"))
+			return s.compare(QStringLiteral("true"), Qt::CaseInsensitive) == 0;
+		if (typeId == QStringLiteral("core.int"))
+		{
+			bool ok = false;
+			const int v = s.toInt(&ok);
+			return ok ? QJsonValue(v) : QJsonValue(0);
+		}
+		if (typeId == QStringLiteral("core.float") || typeId == QStringLiteral("core.double"))
+		{
+			if (s.endsWith(QLatin1Char('f'), Qt::CaseInsensitive))
+				s.chop(1);
+			bool ok = false;
+			const double v = QLocale::c().toDouble(s, &ok);
+			return ok ? QJsonValue(v) : QJsonValue(0.0);
+		}
+		if (typeId == QStringLiteral("core.string"))
+		{
+			if (s.size() >= 2 && s.front() == QLatin1Char('"') && s.back() == QLatin1Char('"'))
+				s = s.mid(1, s.size() - 2);
+			return s;
+		}
+		return QJsonValue();
+	};
+
+	BlueprintDocument doc;
+	const QString cleanFallback = sanitizeIdent(fallbackClassName, QStringLiteral("MigratedBlueprintComponent"));
+	doc.className = sanitizeIdent(json.value(QStringLiteral("className")).toString(), cleanFallback);
+	FunctionGraph &g = doc.eventGraph();
+
+	QHash<qint64, quint64> oldToNewNodeId;
+	QHash<QString, QString> varNameToId;
+	int unmappedCount = 0;
+
+	const QJsonArray nodesArr = nodesVal.toArray();
+	for (const QJsonValue &v : nodesArr)
+	{
+		const QJsonObject no = v.toObject();
+		const qint64 oldId = no.value(QStringLiteral("id")).toInteger(-1);
+		if (oldId < 0)
+			continue;
+
+		const QPointF pos = pointFromJson(no.value(QStringLiteral("position")).toObject());
+		const QJsonObject data = no.value(QStringLiteral("internal-data")).toObject();
+		const QString modelName = data.value(QStringLiteral("model-name")).toString();
+
+		if (modelName == QStringLiteral("C# Variable"))
+		{
+			const QString varName = sanitizeIdent(
+				data.value(QStringLiteral("var_name")).toString(),
+				QStringLiteral("var_%1").arg(oldId));
+			const QString typeId = mapLegacyType(data.value(QStringLiteral("cs_type")).toString());
+			VariableDecl decl;
+			decl.id = QStringLiteral("v1_%1").arg(oldId);
+			decl.name = varName;
+			decl.typeId = typeId;
+			decl.defaultValue = parseLegacyInitial(typeId, data.value(QStringLiteral("initial_value")).toString());
+			decl.showInEditor = data.value(QStringLiteral("show_in_editor")).toBool(true);
+			doc.variables.push_back(decl);
+			varNameToId.insert(varName, decl.id);
+
+			const quint64 newId = g.addNode(
+				QStringLiteral("core.var.get"),
+				pos,
+				{{QStringLiteral("variableId"), decl.id}});
+			oldToNewNodeId.insert(oldId, newId);
+		}
+		else if (modelName == QStringLiteral("Float Constant") ||
+			modelName == QStringLiteral("Int Constant") ||
+			modelName == QStringLiteral("Bool Constant") ||
+			modelName == QStringLiteral("String Constant"))
+		{
+			VariableDecl decl;
+			decl.id = QStringLiteral("v1_const_%1").arg(oldId);
+			decl.name = QStringLiteral("const_%1").arg(oldId);
+			if (modelName == QStringLiteral("Int Constant"))
+			{
+				decl.typeId = QStringLiteral("core.int");
+				decl.defaultValue = data.value(QStringLiteral("value")).toInt(0);
+			}
+			else if (modelName == QStringLiteral("Bool Constant"))
+			{
+				decl.typeId = QStringLiteral("core.bool");
+				decl.defaultValue = data.value(QStringLiteral("value")).toBool(false);
+			}
+			else if (modelName == QStringLiteral("String Constant"))
+			{
+				decl.typeId = QStringLiteral("core.string");
+				decl.defaultValue = data.value(QStringLiteral("value")).toString();
+			}
+			else
+			{
+				decl.typeId = QStringLiteral("core.float");
+				decl.defaultValue = data.value(QStringLiteral("value")).toDouble(0.0);
+			}
+			decl.showInEditor = true;
+			decl.category = QStringLiteral("MigratedConstants");
+			doc.variables.push_back(decl);
+			varNameToId.insert(decl.name, decl.id);
+
+			const quint64 newId = g.addNode(
+				QStringLiteral("core.var.get"),
+				pos,
+				{{QStringLiteral("variableId"), decl.id}});
+			oldToNewNodeId.insert(oldId, newId);
+		}
+		else if (modelName == QStringLiteral("Event / Method"))
+		{
+			const QString method = data.value(QStringLiteral("method_name")).toString(QStringLiteral("Init")).trimmed();
+			QString descId = QStringLiteral("core.event.custom");
+			QJsonObject props;
+			if (method == QStringLiteral("Init"))
+				descId = QStringLiteral("core.event.init");
+			else if (method == QStringLiteral("Update"))
+				descId = QStringLiteral("core.event.update");
+			else if (method == QStringLiteral("UpdatePhysics"))
+				descId = QStringLiteral("core.event.update_physics");
+			else if (method == QStringLiteral("PostUpdate"))
+				descId = QStringLiteral("core.event.post_update");
+			else if (method == QStringLiteral("Shutdown"))
+				descId = QStringLiteral("core.event.shutdown");
+			else
+			{
+				props[QStringLiteral("methodName")] = sanitizeIdent(method, QStringLiteral("OnCustomEvent"));
+				const QString params = data.value(QStringLiteral("params")).toString().trimmed();
+				if (!params.isEmpty())
+					props[QStringLiteral("params")] = params;
+			}
+			oldToNewNodeId.insert(oldId, g.addNode(descId, pos, props));
+		}
+		else if (modelName == QStringLiteral("Branch (If)"))
+		{
+			const quint64 branchId = g.addNode(QStringLiteral("core.flow.branch"), pos);
+			oldToNewNodeId.insert(oldId, branchId);
+			const QString condName = data.value(QStringLiteral("condition")).toString().trimmed();
+			if (!condName.isEmpty() && varNameToId.contains(condName))
+			{
+				const quint64 getVarId = g.addNode(
+					QStringLiteral("core.var.get"),
+					pos + QPointF(-210.0, 70.0),
+					{{QStringLiteral("variableId"), varNameToId.value(condName)}});
+				g.addWire(getVarId, QStringLiteral("value"), branchId, QStringLiteral("condition"));
+			}
+		}
+		else if (modelName == QStringLiteral("Return"))
+		{
+			oldToNewNodeId.insert(oldId, g.addNode(QStringLiteral("core.flow.return"), pos));
+		}
+		else if (modelName == QStringLiteral("Add"))
+		{
+			oldToNewNodeId.insert(oldId, g.addNode(QStringLiteral("core.math.add_float"), pos));
+		}
+		else if (modelName == QStringLiteral("Subtract"))
+		{
+			oldToNewNodeId.insert(oldId, g.addNode(QStringLiteral("core.math.sub_float"), pos));
+		}
+		else if (modelName == QStringLiteral("Multiply"))
+		{
+			oldToNewNodeId.insert(oldId, g.addNode(QStringLiteral("core.math.mul_float"), pos));
+		}
+		else if (modelName == QStringLiteral("Divide"))
+		{
+			oldToNewNodeId.insert(oldId, g.addNode(QStringLiteral("core.math.div_float"), pos));
+		}
+		else if (modelName == QStringLiteral("Compare Float"))
+		{
+			static const char *kOps[] = {"==", "!=", "<", "<=", ">", ">="};
+			QString opStr = QStringLiteral(">");
+			const QJsonValue opVal = data.value(QStringLiteral("op"));
+			if (opVal.isString())
+			{
+				opStr = opVal.toString();
+			}
+			else if (opVal.isDouble())
+			{
+				const int idx = opVal.toInt(4);
+				if (idx >= 0 && idx < 6)
+					opStr = QString::fromLatin1(kOps[idx]);
+			}
+			oldToNewNodeId.insert(
+				oldId,
+				g.addNode(QStringLiteral("core.logic.compare_float"), pos, {{QStringLiteral("op"), opStr}}));
+		}
+		else if (modelName == QStringLiteral("Branch (Select Float)"))
+		{
+			oldToNewNodeId.insert(oldId, g.addNode(QStringLiteral("core.logic.select_float"), pos));
+		}
+		else if (modelName == QStringLiteral("Display Float") ||
+			modelName == QStringLiteral("Display Bool") ||
+			modelName == QStringLiteral("C# Statement / Call"))
+		{
+			const quint64 newId = g.addNode(QStringLiteral("unigine.debug.log_message"), pos);
+			if (NodeInstance *ni = g.findNode(newId))
+			{
+				const QString title = data.value(QStringLiteral("title")).toString();
+				const QString code = data.value(QStringLiteral("code")).toString();
+				const QString msg = !code.isEmpty() ? code : (!title.isEmpty() ? title : modelName);
+				ni->pinDefaultValues.insert(QStringLiteral("message"), msg);
+			}
+			oldToNewNodeId.insert(oldId, newId);
+			if (modelName == QStringLiteral("C# Statement / Call"))
+				++unmappedCount;
+		}
+		else
+		{
+			++unmappedCount;
+		}
+	}
+
+	int wiredCount = 0;
+	const QJsonArray connsArr = json.value(QStringLiteral("connections")).toArray();
+	for (const QJsonValue &v : connsArr)
+	{
+		const QJsonObject co = v.toObject();
+		const qint64 oldOut = co.value(QStringLiteral("outNodeId")).toInteger(-1);
+		const qint64 oldIn = co.value(QStringLiteral("inNodeId")).toInteger(-1);
+		const int outIdx = co.value(QStringLiteral("outPortIndex")).toInt(-1);
+		const int inIdx = co.value(QStringLiteral("inPortIndex")).toInt(-1);
+
+		if (!oldToNewNodeId.contains(oldOut) || !oldToNewNodeId.contains(oldIn) || outIdx < 0 || inIdx < 0)
+			continue;
+
+		const quint64 newOut = oldToNewNodeId.value(oldOut);
+		const quint64 newIn = oldToNewNodeId.value(oldIn);
+		const NodeInstance *outNode = g.findNode(newOut);
+		const NodeInstance *inNode = g.findNode(newIn);
+		if (!outNode || !inNode)
+			continue;
+
+		std::vector<PinDescriptor> outPins;
+		for (PinDescriptor &p : doc.resolveNodePins(*outNode, catalog, &g))
+		{
+			if (p.direction == PinDirection::Out)
+				outPins.push_back(std::move(p));
+		}
+		std::vector<PinDescriptor> inPins;
+		for (PinDescriptor &p : doc.resolveNodePins(*inNode, catalog, &g))
+		{
+			if (p.direction == PinDirection::In)
+				inPins.push_back(std::move(p));
+		}
+
+		if (outIdx >= static_cast<int>(outPins.size()) || inIdx >= static_cast<int>(inPins.size()))
+			continue;
+
+		g.addWire(newOut, outPins[static_cast<size_t>(outIdx)].id, newIn, inPins[static_cast<size_t>(inIdx)].id);
+		++wiredCount;
+	}
+
+	if (summaryOut)
+	{
+		QString s = QStringLiteral("%1 node(s), %2 variable(s), %3 connection(s)")
+			.arg(g.nodes.size())
+			.arg(doc.variables.size())
+			.arg(wiredCount);
+		if (unmappedCount > 0)
+			s += QStringLiteral(" (%1 legacy C# call(s) converted to Log placeholders)").arg(unmappedCount);
+		*summaryOut = s;
 	}
 
 	return doc;

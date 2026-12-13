@@ -1,125 +1,63 @@
 {
-    "connections": [
+  "schemaVersion": 2,
+  "className": "FlowComponentDemo",
+  "baseClass": "Component",
+  "variables": [
+    {
+      "id": "var_speed",
+      "name": "speed",
+      "typeId": "core.float",
+      "defaultValue": 3.0,
+      "showInEditor": true,
+      "category": "Movement"
+    },
+    {
+      "id": "var_active",
+      "name": "isActive",
+      "typeId": "core.bool",
+      "defaultValue": true,
+      "showInEditor": true,
+      "category": "Movement"
+    }
+  ],
+  "graphs": [
+    {
+      "id": "event_graph",
+      "name": "EventGraph",
+      "isEventGraph": true,
+      "nodes": [
+        { "id": 1, "descriptorId": "core.event.init", "position": { "x": -360, "y": -200 }, "properties": { "methodName": "Init" } },
+        { "id": 2, "descriptorId": "unigine.debug.log_message", "position": { "x": -40, "y": -200 }, "pinDefaultValues": { "message": "FlowComponentDemo initialized" } },
+        { "id": 3, "descriptorId": "core.event.update", "position": { "x": -360, "y": 40 }, "properties": { "methodName": "Update" } },
+        { "id": 4, "descriptorId": "core.var.get", "position": { "x": -360, "y": 160 }, "properties": { "variableId": "var_active" } },
+        { "id": 5, "descriptorId": "core.flow.branch", "position": { "x": -100, "y": 40 } },
+        { "id": 6, "descriptorId": "core.var.get", "position": { "x": -360, "y": 260 }, "properties": { "variableId": "var_speed" } },
+        { "id": 7, "descriptorId": "unigine.game.ifps", "position": { "x": -360, "y": 350 } },
+        { "id": 8, "descriptorId": "core.math.mul_float", "position": { "x": -120, "y": 280 } },
+        { "id": 9, "descriptorId": "core.vec3.make", "position": { "x": 140, "y": 250 } },
+        { "id": 10, "descriptorId": "unigine.node.world_translate", "position": { "x": 400, "y": 20 } },
+        { "id": 11, "descriptorId": "core.flow.return", "position": { "x": 200, "y": 140 } }
+      ],
+      "wires": [
+        { "id": 12, "fromNodeId": 1, "fromPinId": "exec", "toNodeId": 2, "toPinId": "exec" },
+        { "id": 13, "fromNodeId": 3, "fromPinId": "exec", "toNodeId": 5, "toPinId": "exec" },
+        { "id": 14, "fromNodeId": 4, "fromPinId": "value", "toNodeId": 5, "toPinId": "condition" },
+        { "id": 15, "fromNodeId": 5, "fromPinId": "true", "toNodeId": 10, "toPinId": "exec" },
+        { "id": 16, "fromNodeId": 5, "fromPinId": "false", "toNodeId": 11, "toPinId": "exec" },
+        { "id": 17, "fromNodeId": 6, "fromPinId": "value", "toNodeId": 8, "toPinId": "a" },
+        { "id": 18, "fromNodeId": 7, "fromPinId": "ifps", "toNodeId": 8, "toPinId": "b" },
+        { "id": 19, "fromNodeId": 8, "fromPinId": "result", "toNodeId": 9, "toPinId": "y" },
+        { "id": 20, "fromNodeId": 9, "fromPinId": "vec", "toNodeId": 10, "toPinId": "delta" }
+      ],
+      "comments": [
         {
-            "inNodeId": 3,
-            "inPortIndex": 0,
-            "outNodeId": 2,
-            "outPortIndex": 0
-        },
-        {
-            "inNodeId": 5,
-            "inPortIndex": 0,
-            "outNodeId": 4,
-            "outPortIndex": 0
-        },
-        {
-            "inNodeId": 6,
-            "inPortIndex": 0,
-            "outNodeId": 5,
-            "outPortIndex": 0
-        },
-        {
-            "inNodeId": 6,
-            "inPortIndex": 1,
-            "outNodeId": 0,
-            "outPortIndex": 0
-        },
-        {
-            "inNodeId": 7,
-            "inPortIndex": 0,
-            "outNodeId": 6,
-            "outPortIndex": 0
-        },
-        {
-            "inNodeId": 8,
-            "inPortIndex": 0,
-            "outNodeId": 5,
-            "outPortIndex": 1
+          "id": 21,
+          "title": "Per-Frame Translation",
+          "position": { "x": -400, "y": -20 },
+          "size": { "w": 1050, "h": 450 },
+          "colorHex": "#47809D"
         }
-    ],
-    "nodes": [
-        {
-            "id": 0,
-            "internal-data": {
-                "cs_type": "float",
-                "initial_value": "3.0f",
-                "model-name": "C# Variable",
-                "show_in_editor": true,
-                "var_name": "speed"
-            },
-            "position": { "x": -340.0, "y": -40.0 }
-        },
-        {
-            "id": 1,
-            "internal-data": {
-                "cs_type": "bool",
-                "initial_value": "true",
-                "model-name": "C# Variable",
-                "show_in_editor": true,
-                "var_name": "isActive"
-            },
-            "position": { "x": -340.0, "y": 90.0 }
-        },
-        {
-            "id": 2,
-            "internal-data": {
-                "method_name": "Init",
-                "model-name": "Event / Method",
-                "params": ""
-            },
-            "position": { "x": 0.0, "y": -140.0 }
-        },
-        {
-            "id": 3,
-            "internal-data": {
-                "code": "Log.Message(\"SampleMover initialized\\n\")",
-                "model-name": "C# Statement / Call",
-                "title": "Call: Log.Message"
-            },
-            "position": { "x": 320.0, "y": -140.0 }
-        },
-        {
-            "id": 4,
-            "internal-data": {
-                "method_name": "Update",
-                "model-name": "Event / Method",
-                "params": ""
-            },
-            "position": { "x": 0.0, "y": 40.0 }
-        },
-        {
-            "id": 5,
-            "internal-data": {
-                "condition": "isActive",
-                "model-name": "Branch (If)"
-            },
-            "position": { "x": 320.0, "y": 40.0 }
-        },
-        {
-            "id": 6,
-            "internal-data": {
-                "code": "float step = speed * Game.IFps",
-                "model-name": "C# Statement / Call",
-                "title": "Local: step"
-            },
-            "position": { "x": 640.0, "y": -10.0 }
-        },
-        {
-            "id": 7,
-            "internal-data": {
-                "code": "node.Translate(0.0f, step, 0.0f)",
-                "model-name": "C# Statement / Call",
-                "title": "Call: node.Translate"
-            },
-            "position": { "x": 960.0, "y": -10.0 }
-        },
-        {
-            "id": 8,
-            "internal-data": {
-                "expr": "",
-                "model-name": "Return"
-            },
-            "position": { "x": 640.0, "y": 160.0 }
-        }
-    ]
+      ]
+    }
+  ]
 }

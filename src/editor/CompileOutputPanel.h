@@ -25,15 +25,18 @@ public:
 		const QString &writtenPath = {});
 	void appendStatusMessage(const QString &message, bool isError = false);
 	void clear();
+	int errorCount() const { return m_errorCount; }
 
 Q_SIGNALS:
 	void diagnosticActivated(const QString &graphId, QtNodes::NodeId nodeId);
+	void closeRequested();
 
 private Q_SLOTS:
 	void onItemActivated(QListWidgetItem *item);
 
 private:
 	QListWidget *m_list = nullptr;
+	int m_errorCount = 0;
 };
 
 } // namespace LogicGraph::Editor

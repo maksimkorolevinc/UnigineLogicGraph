@@ -35,6 +35,10 @@ public Q_SLOTS:
 	void refresh();
 	void detachModel();
 
+Q_SIGNALS:
+	void compileRequested();
+	void attachRequested();
+
 private:
 	enum class Mode
 	{

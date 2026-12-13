@@ -46,8 +46,11 @@ public:
 		Editor::BlueprintGraphModel *model,
 		QWidget *parent = nullptr);
 
+	void prependPrimaryTab(QWidget *tab, const QString &title);
+
 public Q_SLOTS:
 	void reloadCatalog();
+	void refreshProjectAssets();
 	void refreshProjectBlueprints();
 	void refreshProjectScripts();
 	void detachModel();
@@ -61,12 +64,10 @@ Q_SIGNALS:
 
 private Q_SLOTS:
 	void onNodeFilterChanged(const QString &text);
-	void onBlueprintFilterChanged(const QString &text);
-	void onScriptFilterChanged(const QString &text);
+	void onProjectFilterChanged(const QString &text);
 	void onNodeItemDoubleClicked(QTreeWidgetItem *item, int column);
-	void onBlueprintItemDoubleClicked(QTreeWidgetItem *item, int column);
-	void onBlueprintContextMenu(const QPoint &pos);
-	void onScriptItemDoubleClicked(QTreeWidgetItem *item, int column);
+	void onProjectItemDoubleClicked(QTreeWidgetItem *item, int column);
+	void onProjectContextMenu(const QPoint &pos);
 
 private:
 	void populateNodes();
@@ -76,11 +77,8 @@ private:
 	QLineEdit *m_nodeSearchBox = nullptr;
 	DraggableNodeTree *m_nodeTree = nullptr;
 
-	QLineEdit *m_blueprintSearchBox = nullptr;
-	QTreeWidget *m_blueprintTree = nullptr;
-
-	QLineEdit *m_scriptSearchBox = nullptr;
-	DraggableScriptTree *m_scriptTree = nullptr;
+	QLineEdit *m_projectSearchBox = nullptr;
+	DraggableScriptTree *m_projectTree = nullptr;
 };
 
 } // namespace LogicGraph

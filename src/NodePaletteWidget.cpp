@@ -76,6 +76,41 @@ bool filterTreeRecursive(QTreeWidgetItem *item, const QString &text)
 	return anyVisibleChild;
 }
 
+bool filterProjectTreeRecursive(QTreeWidgetItem *item, const QString &text)
+{
+	if (!item)
+		return false;
+
+	const QString path = !item->data(0, kRoleBlueprintPath).toString().isEmpty()
+		? item->data(0, kRoleBlueprintPath).toString()
+		: item->data(0, kRoleScriptPath).toString();
+	if (!path.isEmpty())
+	{
+		const bool match = text.isEmpty() ||
+			item->text(0).contains(text, Qt::CaseInsensitive) ||
+			item->toolTip(0).contains(text, Qt::CaseInsensitive);
+		item->setHidden(!match);
+		return match;
+	}
+
+	if (item->childCount() == 0)
+	{
+		item->setHidden(!text.isEmpty());
+		return text.isEmpty();
+	}
+
+	bool anyVisibleChild = false;
+	for (int i = 0; i < item->childCount(); ++i)
+	{
+		if (filterProjectTreeRecursive(item->child(i), text))
+			anyVisibleChild = true;
+	}
+	item->setHidden(!anyVisibleChild);
+	if (anyVisibleChild)
+		item->setExpanded(true);
+	return anyVisibleChild;
+}
+
 } // namespace
 
 // ---- DraggableNodeTree ----
@@ -133,7 +168,9 @@ QMimeData *DraggableScriptTree::mimeData(const QList<QTreeWidgetItem *> &items) 
 	if (items.isEmpty())
 		return nullptr;
 
-	const QString path = items.first()->data(0, kRoleScriptPath).toString();
+	QString path = items.first()->data(0, kRoleScriptPath).toString();
+	if (path.isEmpty())
+		path = items.first()->data(0, kRoleBlueprintPath).toString();
 	if (path.isEmpty())
 		return nullptr;
 
@@ -156,7 +193,7 @@ NodePaletteWidget::NodePaletteWidget(
 
 	m_tabs = new QTabWidget(this);
 
-	// --- Tab 1: Blueprint Nodes ---
+	// --- Tab: Blueprint Nodes ---
 	auto *nodesTab = new QWidget(this);
 	auto *nodesLayout = new QVBoxLayout(nodesTab);
 	nodesLayout->setContentsMargins(6, 6, 6, 6);
@@ -171,22 +208,22 @@ NodePaletteWidget::NodePaletteWidget(
 	nodesLayout->addWidget(m_nodeSearchBox);
 	nodesLayout->addWidget(m_nodeTree, 1);
 
-	// --- Tab 2: Project Blueprints (.ugraph) ---
-	auto *blueprintsTab = new QWidget(this);
-	auto *blueprintsLayout = new QVBoxLayout(blueprintsTab);
-	blueprintsLayout->setContentsMargins(6, 6, 6, 6);
-	blueprintsLayout->setSpacing(6);
+	// --- Tab: Project Assets (.ugraph Blueprints & .cs Scripts) ---
+	auto *projectTab = new QWidget(this);
+	auto *projectLayout = new QVBoxLayout(projectTab);
+	projectLayout->setContentsMargins(6, 6, 6, 6);
+	projectLayout->setSpacing(6);
 
-	auto *bpTopRow = new QHBoxLayout();
-	bpTopRow->setContentsMargins(0, 0, 0, 0);
-	bpTopRow->setSpacing(4);
+	auto *projectTopRow = new QHBoxLayout();
+	projectTopRow->setContentsMargins(0, 0, 0, 0);
+	projectTopRow->setSpacing(4);
 
-	m_blueprintSearchBox = new QLineEdit(blueprintsTab);
-	m_blueprintSearchBox->setPlaceholderText(QStringLiteral("Filter .ugraph blueprints..."));
-	m_blueprintSearchBox->setClearButtonEnabled(true);
-	m_blueprintSearchBox->setMinimumWidth(60);
+	m_projectSearchBox = new QLineEdit(projectTab);
+	m_projectSearchBox->setPlaceholderText(QStringLiteral("Filter blueprints & C#..."));
+	m_projectSearchBox->setClearButtonEnabled(true);
+	m_projectSearchBox->setMinimumWidth(60);
 
-	auto *newBpBtn = new QToolButton(blueprintsTab);
+	auto *newBpBtn = new QToolButton(projectTab);
 	newBpBtn->setText(QStringLiteral("+ New"));
 	newBpBtn->setToolTip(QStringLiteral("Create a new Blueprint asset inside project data/"));
 	newBpBtn->setAutoRaise(true);
@@ -194,85 +231,47 @@ NodePaletteWidget::NodePaletteWidget(
 	newBpBtn->setFixedHeight(22);
 	connect(newBpBtn, &QToolButton::clicked, this, &NodePaletteWidget::newBlueprintRequested);
 
-	auto *refreshBpBtn = new QToolButton(blueprintsTab);
-	refreshBpBtn->setText(QStringLiteral("Refresh"));
-	refreshBpBtn->setAutoRaise(true);
-	refreshBpBtn->setProperty("lgCompact", true);
-	refreshBpBtn->setFixedHeight(22);
-	connect(refreshBpBtn, &QToolButton::clicked, this, &NodePaletteWidget::refreshProjectBlueprints);
-
-	bpTopRow->addWidget(m_blueprintSearchBox, 1);
-	bpTopRow->addWidget(newBpBtn);
-	bpTopRow->addWidget(refreshBpBtn);
-
-	m_blueprintTree = new QTreeWidget(blueprintsTab);
-	m_blueprintTree->setHeaderHidden(true);
-	m_blueprintTree->setIndentation(12);
-	m_blueprintTree->setUniformRowHeights(true);
-	m_blueprintTree->setSelectionMode(QAbstractItemView::SingleSelection);
-	m_blueprintTree->setContextMenuPolicy(Qt::CustomContextMenu);
-
-	blueprintsLayout->addLayout(bpTopRow);
-	blueprintsLayout->addWidget(m_blueprintTree, 1);
-
-	// --- Tab 3: Project C# Scripts ---
-	auto *scriptsTab = new QWidget(this);
-	auto *scriptsLayout = new QVBoxLayout(scriptsTab);
-	scriptsLayout->setContentsMargins(6, 6, 6, 6);
-	scriptsLayout->setSpacing(6);
-
-	auto *scriptTopRow = new QHBoxLayout();
-	scriptTopRow->setContentsMargins(0, 0, 0, 0);
-	scriptTopRow->setSpacing(4);
-
-	m_scriptSearchBox = new QLineEdit(scriptsTab);
-	m_scriptSearchBox->setPlaceholderText(QStringLiteral("Filter .cs scripts..."));
-	m_scriptSearchBox->setClearButtonEnabled(true);
-	m_scriptSearchBox->setMinimumWidth(60);
-
-	auto *refreshBtn = new QToolButton(scriptsTab);
+	auto *refreshBtn = new QToolButton(projectTab);
 	refreshBtn->setText(QStringLiteral("Refresh"));
+	refreshBtn->setToolTip(QStringLiteral("Refresh project Blueprints and C# scripts"));
 	refreshBtn->setAutoRaise(true);
 	refreshBtn->setProperty("lgCompact", true);
 	refreshBtn->setFixedHeight(22);
-	connect(refreshBtn, &QToolButton::clicked, this, &NodePaletteWidget::refreshProjectScripts);
+	connect(refreshBtn, &QToolButton::clicked, this, &NodePaletteWidget::refreshProjectAssets);
 
-	auto *indexBtn = new QToolButton(scriptsTab);
-	indexBtn->setText(QStringLiteral("Index C#"));
-	indexBtn->setToolTip(QStringLiteral("Index compiled C# project components into Blueprint nodes"));
-	indexBtn->setAutoRaise(true);
-	indexBtn->setProperty("lgCompact", true);
-	indexBtn->setFixedHeight(22);
-	connect(indexBtn, &QToolButton::clicked, this, &NodePaletteWidget::indexProjectRequested);
+	projectTopRow->addWidget(m_projectSearchBox, 1);
+	projectTopRow->addWidget(newBpBtn);
+	projectTopRow->addWidget(refreshBtn);
 
-	scriptTopRow->addWidget(m_scriptSearchBox, 1);
-	scriptTopRow->addWidget(refreshBtn);
-	scriptTopRow->addWidget(indexBtn);
+	m_projectTree = new DraggableScriptTree(projectTab);
+	m_projectTree->setContextMenuPolicy(Qt::CustomContextMenu);
 
-	m_scriptTree = new DraggableScriptTree(scriptsTab);
-
-	scriptsLayout->addLayout(scriptTopRow);
-	scriptsLayout->addWidget(m_scriptTree, 1);
+	projectLayout->addLayout(projectTopRow);
+	projectLayout->addWidget(m_projectTree, 1);
 
 	m_tabs->addTab(nodesTab, QStringLiteral("Nodes"));
-	m_tabs->addTab(blueprintsTab, QStringLiteral("Blueprints"));
-	m_tabs->addTab(scriptsTab, QStringLiteral("Project C#"));
+	m_tabs->addTab(projectTab, QStringLiteral("Project"));
 	rootLayout->addWidget(m_tabs);
 
 	connect(m_nodeSearchBox, &QLineEdit::textChanged, this, &NodePaletteWidget::onNodeFilterChanged);
-	connect(m_blueprintSearchBox, &QLineEdit::textChanged, this, &NodePaletteWidget::onBlueprintFilterChanged);
-	connect(m_scriptSearchBox, &QLineEdit::textChanged, this, &NodePaletteWidget::onScriptFilterChanged);
+	connect(m_projectSearchBox, &QLineEdit::textChanged, this, &NodePaletteWidget::onProjectFilterChanged);
 	connect(m_nodeTree, &QTreeWidget::itemDoubleClicked, this, &NodePaletteWidget::onNodeItemDoubleClicked);
-	connect(m_blueprintTree, &QTreeWidget::itemDoubleClicked, this, &NodePaletteWidget::onBlueprintItemDoubleClicked);
-	connect(m_blueprintTree, &QWidget::customContextMenuRequested, this, &NodePaletteWidget::onBlueprintContextMenu);
-	connect(m_scriptTree, &QTreeWidget::itemDoubleClicked, this, &NodePaletteWidget::onScriptItemDoubleClicked);
+	connect(m_projectTree, &QTreeWidget::itemDoubleClicked, this, &NodePaletteWidget::onProjectItemDoubleClicked);
+	connect(m_projectTree, &QWidget::customContextMenuRequested, this, &NodePaletteWidget::onProjectContextMenu);
 
 	if (m_model)
 		connect(m_model, &Editor::BlueprintGraphModel::catalogReloaded, this, &NodePaletteWidget::reloadCatalog);
 
 	populateNodes();
-	refreshProjectBlueprints();
-	refreshProjectScripts();
+	refreshProjectAssets();
+}
+
+void NodePaletteWidget::prependPrimaryTab(QWidget *tab, const QString &title)
+{
+	if (!m_tabs || !tab)
+		return;
+	m_tabs->insertTab(0, tab, title);
+	m_tabs->setCurrentIndex(0);
 }
 
 void NodePaletteWidget::reloadCatalog()
@@ -370,126 +369,139 @@ void NodePaletteWidget::populateNodes()
 	m_nodeTree->setUpdatesEnabled(true);
 }
 
-void NodePaletteWidget::refreshProjectBlueprints()
+void NodePaletteWidget::refreshProjectAssets()
 {
-	if (!m_blueprintTree)
+	if (!m_projectTree)
 		return;
 
-	m_blueprintTree->clear();
+	m_projectTree->setUpdatesEnabled(false);
+	m_projectTree->clear();
+
+	// 1. Blueprints (.ugraph) inside data/
+	auto *bpRoot = new QTreeWidgetItem(m_projectTree);
+	bpRoot->setText(0, QStringLiteral("Blueprints (.ugraph)"));
+	bpRoot->setFlags(Qt::ItemIsEnabled);
+	{
+		QFont bf = bpRoot->font(0);
+		bf.setBold(true);
+		bpRoot->setFont(0, bf);
+	}
+
 	const QString dataDir = Editor::UnigineBridge::resolvedProjectDataDir();
-	if (dataDir.isEmpty() || !QDir(dataDir).exists())
-		return;
-
-	QDir rootDir(dataDir);
-	QDirIterator it(dataDir, {QStringLiteral("*.ugraph")}, QDir::Files, QDirIterator::Subdirectories);
-
-	struct BpEntry
+	if (!dataDir.isEmpty() && QDir(dataDir).exists())
 	{
-		QString relDir;
-		QString absPath;
-		QString fileName;
-		QString className;
-		bool compiled = false;
-	};
-	QList<BpEntry> entries;
+		QDir rootDir(dataDir);
+		QDirIterator it(dataDir, {QStringLiteral("*.ugraph")}, QDir::Files, QDirIterator::Subdirectories);
 
-	while (it.hasNext())
-	{
-		const QString absPath = QFileInfo(it.next()).absoluteFilePath();
-		if (absPath.contains(QStringLiteral("/.runtimes/"), Qt::CaseInsensitive) ||
-			absPath.contains(QStringLiteral("/obj/"), Qt::CaseInsensitive) ||
-			absPath.contains(QStringLiteral("/bin/"), Qt::CaseInsensitive))
+		struct BpEntry
 		{
-			continue;
-		}
+			QString relDir;
+			QString absPath;
+			QString fileName;
+			QString className;
+			bool compiled = false;
+		};
+		QList<BpEntry> entries;
 
-		QString className;
-		QString propertyGuid;
-		QFile f(absPath);
-		if (f.open(QIODevice::ReadOnly))
+		while (it.hasNext())
 		{
-			const QJsonDocument doc = QJsonDocument::fromJson(f.read(32768));
-			if (doc.isObject())
+			const QString absPath = QFileInfo(it.next()).absoluteFilePath();
+			if (absPath.contains(QStringLiteral("/.runtimes/"), Qt::CaseInsensitive) ||
+				absPath.contains(QStringLiteral("/obj/"), Qt::CaseInsensitive) ||
+				absPath.contains(QStringLiteral("/bin/"), Qt::CaseInsensitive))
 			{
-				const QJsonObject obj = doc.object();
-				className = obj.value(QStringLiteral("className")).toString();
-				propertyGuid = obj.value(QStringLiteral("propertyGuid")).toString();
+				continue;
 			}
+
+			QString className;
+			QString propertyGuid;
+			QFile f(absPath);
+			if (f.open(QIODevice::ReadOnly))
+			{
+				const QJsonDocument doc = QJsonDocument::fromJson(f.read(32768));
+				if (doc.isObject())
+				{
+					const QJsonObject obj = doc.object();
+					className = obj.value(QStringLiteral("className")).toString();
+					propertyGuid = obj.value(QStringLiteral("propertyGuid")).toString();
+				}
+			}
+
+			QString rel = rootDir.relativeFilePath(QFileInfo(absPath).absolutePath());
+			rel.replace(QLatin1Char('\\'), QLatin1Char('/'));
+			if (rel == QStringLiteral("."))
+				rel = QStringLiteral("data/");
+			else
+				rel += QLatin1Char('/');
+
+			BpEntry entry;
+			entry.relDir = rel;
+			entry.absPath = absPath;
+			entry.fileName = QFileInfo(absPath).fileName();
+			entry.className = className;
+			entry.compiled = !className.isEmpty() &&
+				Editor::UnigineBridge::isComponentCompiled(className, QString(), propertyGuid);
+			entries.push_back(std::move(entry));
 		}
 
-		QString rel = rootDir.relativeFilePath(QFileInfo(absPath).absolutePath());
-		rel.replace(QLatin1Char('\\'), QLatin1Char('/'));
-		if (rel == QStringLiteral("."))
-			rel = QStringLiteral("data/");
-		else
-			rel += QLatin1Char('/');
+		std::sort(entries.begin(), entries.end(), [](const BpEntry &a, const BpEntry &b) {
+			const int dirCmp = a.relDir.compare(b.relDir, Qt::CaseInsensitive);
+			if (dirCmp != 0)
+				return dirCmp < 0;
+			return a.fileName.compare(b.fileName, Qt::CaseInsensitive) < 0;
+		});
 
-		BpEntry entry;
-		entry.relDir = rel;
-		entry.absPath = absPath;
-		entry.fileName = QFileInfo(absPath).fileName();
-		entry.className = className;
-		entry.compiled = !className.isEmpty() &&
-			Editor::UnigineBridge::isComponentCompiled(className, QString(), propertyGuid);
-		entries.push_back(std::move(entry));
-	}
+		const QIcon readyIcon = makeColorDotIcon(QColor(147, 215, 59));
+		const QIcon draftIcon = makeColorDotIcon(QColor(140, 144, 152));
+		QHash<QString, QTreeWidgetItem *> groups;
 
-	std::sort(entries.begin(), entries.end(), [](const BpEntry &a, const BpEntry &b) {
-		const int dirCmp = a.relDir.compare(b.relDir, Qt::CaseInsensitive);
-		if (dirCmp != 0)
-			return dirCmp < 0;
-		return a.fileName.compare(b.fileName, Qt::CaseInsensitive) < 0;
-	});
-
-	const QIcon readyIcon = makeColorDotIcon(QColor(147, 215, 59));
-	const QIcon draftIcon = makeColorDotIcon(QColor(140, 144, 152));
-	QHash<QString, QTreeWidgetItem *> groups;
-
-	for (const BpEntry &e : entries)
-	{
-		QTreeWidgetItem *groupItem = groups.value(e.relDir, nullptr);
-		if (!groupItem)
+		for (const BpEntry &e : entries)
 		{
-			groupItem = new QTreeWidgetItem(m_blueprintTree);
-			groupItem->setText(0, e.relDir);
-			groupItem->setFlags(Qt::ItemIsEnabled);
-			QFont bf = groupItem->font(0);
-			bf.setBold(true);
-			groupItem->setFont(0, bf);
-			groups.insert(e.relDir, groupItem);
+			QTreeWidgetItem *groupItem = groups.value(e.relDir, nullptr);
+			if (!groupItem)
+			{
+				groupItem = new QTreeWidgetItem(bpRoot);
+				groupItem->setText(0, e.relDir);
+				groupItem->setFlags(Qt::ItemIsEnabled);
+				QFont bf = groupItem->font(0);
+				bf.setBold(true);
+				groupItem->setFont(0, bf);
+				groups.insert(e.relDir, groupItem);
+			}
+
+			const QString baseStem = QFileInfo(e.fileName).completeBaseName();
+			QString label = e.fileName;
+			if (!e.className.isEmpty() && e.className.compare(baseStem, Qt::CaseInsensitive) != 0)
+				label += QStringLiteral("  (%1)").arg(e.className);
+
+			auto *item = new QTreeWidgetItem(groupItem);
+			item->setText(0, label);
+			item->setIcon(0, e.compiled ? readyIcon : draftIcon);
+			item->setData(0, kRoleBlueprintPath, e.absPath);
+			item->setToolTip(
+				0,
+				QStringLiteral("%1\nClass: %2\nStatus: %3\nDouble-click to open")
+					.arg(e.absPath, e.className.isEmpty() ? QStringLiteral("-") : e.className, e.compiled ? QStringLiteral("Compiled") : QStringLiteral("Not compiled")));
+			item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsDragEnabled);
 		}
-
-		const QString baseStem = QFileInfo(e.fileName).completeBaseName();
-		QString label = e.fileName;
-		if (!e.className.isEmpty() && e.className.compare(baseStem, Qt::CaseInsensitive) != 0)
-			label += QStringLiteral("  (%1)").arg(e.className);
-
-		auto *item = new QTreeWidgetItem(groupItem);
-		item->setText(0, label);
-		item->setIcon(0, e.compiled ? readyIcon : draftIcon);
-		item->setData(0, kRoleBlueprintPath, e.absPath);
-		item->setToolTip(
-			0,
-			QStringLiteral("%1\nClass: %2\nStatus: %3")
-				.arg(e.absPath, e.className.isEmpty() ? QStringLiteral("-") : e.className, e.compiled ? QStringLiteral("Compiled") : QStringLiteral("Not compiled")));
-		item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
 	}
 
-	if (m_blueprintTree->topLevelItemCount() == 0)
+	if (bpRoot->childCount() == 0)
 	{
-		auto *emptyItem = new QTreeWidgetItem(m_blueprintTree);
+		auto *emptyItem = new QTreeWidgetItem(bpRoot);
 		emptyItem->setText(0, QStringLiteral("No .ugraph files in data/ — click '+ New'"));
 		emptyItem->setFlags(Qt::NoItemFlags);
 	}
 
-	m_blueprintTree->expandAll();
-	if (m_blueprintSearchBox && !m_blueprintSearchBox->text().isEmpty())
-		onBlueprintFilterChanged(m_blueprintSearchBox->text());
-}
-
-void NodePaletteWidget::refreshProjectScripts()
-{
-	m_scriptTree->clear();
+	// 2. Project C# Scripts (.cs)
+	auto *csRoot = new QTreeWidgetItem(m_projectTree);
+	csRoot->setText(0, QStringLiteral("C# Scripts (.cs)"));
+	csRoot->setFlags(Qt::ItemIsEnabled);
+	{
+		QFont bf = csRoot->font(0);
+		bf.setBold(true);
+		csRoot->setFont(0, bf);
+	}
 
 	QStringList scanRoots;
 	if (Unigine::Engine *engine = Unigine::Engine::get())
@@ -543,9 +555,9 @@ void NodePaletteWidget::refreshProjectScripts()
 
 		if (!found.isEmpty())
 		{
-			auto *groupItem = new QTreeWidgetItem(m_scriptTree);
+			auto *groupItem = new QTreeWidgetItem(csRoot);
 			groupItem->setText(0, QStringLiteral("%1/ (%2)").arg(rootLabel).arg(found.size()));
-			groupItem->setFlags(groupItem->flags() & ~(Qt::ItemIsDragEnabled | Qt::ItemIsSelectable));
+			groupItem->setFlags(Qt::ItemIsEnabled);
 			QFont bf = groupItem->font(0);
 			bf.setBold(true);
 			groupItem->setFont(0, bf);
@@ -562,14 +574,28 @@ void NodePaletteWidget::refreshProjectScripts()
 		}
 	}
 
-	if (m_scriptTree->topLevelItemCount() == 0)
+	if (csRoot->childCount() == 0)
 	{
-		auto *emptyItem = new QTreeWidgetItem(m_scriptTree);
+		auto *emptyItem = new QTreeWidgetItem(csRoot);
 		emptyItem->setText(0, QStringLiteral("No .cs files found in project"));
 		emptyItem->setFlags(Qt::NoItemFlags);
 	}
 
-	m_scriptTree->expandAll();
+	m_projectTree->expandAll();
+	m_projectTree->setUpdatesEnabled(true);
+
+	if (m_projectSearchBox && !m_projectSearchBox->text().isEmpty())
+		onProjectFilterChanged(m_projectSearchBox->text());
+}
+
+void NodePaletteWidget::refreshProjectBlueprints()
+{
+	refreshProjectAssets();
+}
+
+void NodePaletteWidget::refreshProjectScripts()
+{
+	refreshProjectAssets();
 }
 
 void NodePaletteWidget::onNodeFilterChanged(const QString &text)
@@ -581,54 +607,15 @@ void NodePaletteWidget::onNodeFilterChanged(const QString &text)
 	m_nodeTree->setUpdatesEnabled(true);
 }
 
-void NodePaletteWidget::onBlueprintFilterChanged(const QString &text)
+void NodePaletteWidget::onProjectFilterChanged(const QString &text)
 {
-	if (!m_blueprintTree)
+	if (!m_projectTree)
 		return;
-
-	for (int i = 0; i < m_blueprintTree->topLevelItemCount(); ++i)
-	{
-		QTreeWidgetItem *groupItem = m_blueprintTree->topLevelItem(i);
-		if (groupItem->childCount() == 0 && groupItem->data(0, kRoleBlueprintPath).toString().isEmpty())
-			continue;
-
-		bool anyVisible = false;
-		for (int j = 0; j < groupItem->childCount(); ++j)
-		{
-			QTreeWidgetItem *child = groupItem->child(j);
-			const bool match = text.isEmpty() ||
-				child->text(0).contains(text, Qt::CaseInsensitive) ||
-				child->toolTip(0).contains(text, Qt::CaseInsensitive);
-			child->setHidden(!match);
-			if (match)
-				anyVisible = true;
-		}
-		groupItem->setHidden(!anyVisible);
-		if (anyVisible)
-			groupItem->setExpanded(true);
-	}
-}
-
-void NodePaletteWidget::onScriptFilterChanged(const QString &text)
-{
-	for (int i = 0; i < m_scriptTree->topLevelItemCount(); ++i)
-	{
-		QTreeWidgetItem *groupItem = m_scriptTree->topLevelItem(i);
-		bool anyVisible = false;
-		for (int j = 0; j < groupItem->childCount(); ++j)
-		{
-			QTreeWidgetItem *child = groupItem->child(j);
-			const bool match = text.isEmpty() ||
-				child->text(0).contains(text, Qt::CaseInsensitive) ||
-				child->toolTip(0).contains(text, Qt::CaseInsensitive);
-			child->setHidden(!match);
-			if (match)
-				anyVisible = true;
-		}
-		groupItem->setHidden(!anyVisible);
-		if (anyVisible)
-			groupItem->setExpanded(true);
-	}
+	m_projectTree->setUpdatesEnabled(false);
+	const QString trimmed = text.trimmed();
+	for (int i = 0; i < m_projectTree->topLevelItemCount(); ++i)
+		filterProjectTreeRecursive(m_projectTree->topLevelItem(i), trimmed);
+	m_projectTree->setUpdatesEnabled(true);
 }
 
 void NodePaletteWidget::onNodeItemDoubleClicked(QTreeWidgetItem *item, int)
@@ -640,52 +627,62 @@ void NodePaletteWidget::onNodeItemDoubleClicked(QTreeWidgetItem *item, int)
 		Q_EMIT nodeDoubleClicked(descId);
 }
 
-void NodePaletteWidget::onBlueprintItemDoubleClicked(QTreeWidgetItem *item, int)
+void NodePaletteWidget::onProjectItemDoubleClicked(QTreeWidgetItem *item, int)
 {
 	if (!item)
 		return;
-	const QString path = item->data(0, kRoleBlueprintPath).toString();
-	if (!path.isEmpty())
-		Q_EMIT blueprintDoubleClicked(path);
+	const QString bpPath = item->data(0, kRoleBlueprintPath).toString();
+	if (!bpPath.isEmpty())
+	{
+		Q_EMIT blueprintDoubleClicked(bpPath);
+		return;
+	}
+	const QString csPath = item->data(0, kRoleScriptPath).toString();
+	if (!csPath.isEmpty())
+		Q_EMIT scriptDoubleClicked(csPath);
 }
 
-void NodePaletteWidget::onBlueprintContextMenu(const QPoint &pos)
+void NodePaletteWidget::onProjectContextMenu(const QPoint &pos)
 {
-	if (!m_blueprintTree)
+	if (!m_projectTree)
 		return;
 
-	QTreeWidgetItem *item = m_blueprintTree->itemAt(pos);
-	const QString path = item ? item->data(0, kRoleBlueprintPath).toString() : QString();
+	QTreeWidgetItem *item = m_projectTree->itemAt(pos);
+	const QString bpPath = item ? item->data(0, kRoleBlueprintPath).toString() : QString();
+	const QString csPath = item ? item->data(0, kRoleScriptPath).toString() : QString();
+	const QString anyPath = !bpPath.isEmpty() ? bpPath : csPath;
 
 	QMenu menu(this);
-	QAction *openAct = nullptr;
+	QAction *openBpAct = nullptr;
+	QAction *openCsAct = nullptr;
 	QAction *showDirAct = nullptr;
-	if (!path.isEmpty())
+	if (!bpPath.isEmpty())
+		openBpAct = menu.addAction(QStringLiteral("Open Blueprint"));
+	else if (!csPath.isEmpty())
+		openCsAct = menu.addAction(QStringLiteral("Open C# File"));
+
+	if (!anyPath.isEmpty())
 	{
-		openAct = menu.addAction(QStringLiteral("Open Blueprint"));
 		showDirAct = menu.addAction(QStringLiteral("Show in Explorer"));
 		menu.addSeparator();
 	}
-	QAction *newAct = menu.addAction(QStringLiteral("New Blueprint..."));
 
-	QAction *chosen = menu.exec(m_blueprintTree->viewport()->mapToGlobal(pos));
+	QAction *newAct = menu.addAction(QStringLiteral("New Blueprint..."));
+	QAction *indexAct = menu.addAction(QStringLiteral("Index Project C#"));
+
+	QAction *chosen = menu.exec(m_projectTree->viewport()->mapToGlobal(pos));
 	if (!chosen)
 		return;
-	if (chosen == openAct && !path.isEmpty())
-		Q_EMIT blueprintDoubleClicked(path);
-	else if (chosen == showDirAct && !path.isEmpty())
-		QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(path).absolutePath()));
+	if (chosen == openBpAct && !bpPath.isEmpty())
+		Q_EMIT blueprintDoubleClicked(bpPath);
+	else if (chosen == openCsAct && !csPath.isEmpty())
+		Q_EMIT scriptDoubleClicked(csPath);
+	else if (chosen == showDirAct && !anyPath.isEmpty())
+		QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(anyPath).absolutePath()));
 	else if (chosen == newAct)
 		Q_EMIT newBlueprintRequested();
-}
-
-void NodePaletteWidget::onScriptItemDoubleClicked(QTreeWidgetItem *item, int)
-{
-	if (!item)
-		return;
-	const QString path = item->data(0, kRoleScriptPath).toString();
-	if (!path.isEmpty())
-		Q_EMIT scriptDoubleClicked(path);
+	else if (chosen == indexAct)
+		Q_EMIT indexProjectRequested();
 }
 
 } // namespace LogicGraph

@@ -562,6 +562,24 @@ void DetailsPanel::rebuildUi()
 		form->addRow(QStringLiteral("Output Folder"), outRow);
 		form->addRow(QStringLiteral("Component"), statusLbl);
 		root->addLayout(form);
+
+		auto *actionsRow = new QHBoxLayout();
+		actionsRow->setContentsMargins(0, 4, 0, 0);
+		actionsRow->setSpacing(6);
+
+		auto *compileBtn = new QPushButton(QStringLiteral("Compile"), content);
+		compileBtn->setToolTip(QStringLiteral("Compile Blueprint to C# (F7 / Ctrl+B)"));
+		compileBtn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+		connect(compileBtn, &QPushButton::clicked, this, &DetailsPanel::compileRequested);
+
+		auto *attachBtn = new QPushButton(QStringLiteral("Attach to Selected"), content);
+		attachBtn->setToolTip(QStringLiteral("Attach compiled component to selected scene node(s)"));
+		attachBtn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+		connect(attachBtn, &QPushButton::clicked, this, &DetailsPanel::attachRequested);
+
+		actionsRow->addWidget(compileBtn, 1);
+		actionsRow->addWidget(attachBtn, 1);
+		root->addLayout(actionsRow);
 	}
 	else if (m_mode == Mode::Variable)
 	{

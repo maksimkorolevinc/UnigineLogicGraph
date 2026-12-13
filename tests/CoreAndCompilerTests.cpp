@@ -578,6 +578,49 @@ QString testProjectApiCatalogAndCompile(const QString &projectCatalogPath)
 	return res.generatedCode;
 }
 
+void testLegacyV1Migration()
+{
+	const TypeRegistry types = TypeRegistry::createDefault();
+	NodeCatalog catalog;
+	registerCoreNodes(catalog);
+
+	const QJsonObject v1 = QJsonDocument::fromJson(R"json({
+		"nodes": [
+			{ "id": 0, "position": {"x": -400, "y": -100}, "internal-data": {"model-name": "Float Constant", "value": 12.5} },
+			{ "id": 1, "position": {"x": -400, "y": 40}, "internal-data": {"model-name": "Float Constant", "value": 5.0} },
+			{ "id": 2, "position": {"x": -160, "y": -80}, "internal-data": {"model-name": "Add"} },
+			{ "id": 3, "position": {"x": -160, "y": 40}, "internal-data": {"model-name": "Compare Float", "op": 4} },
+			{ "id": 4, "position": {"x": 100, "y": -20}, "internal-data": {"model-name": "Branch (Select Float)"} },
+			{ "id": 5, "position": {"x": -160, "y": -220}, "internal-data": {"model-name": "Event / Method", "method_name": "Init"} },
+			{ "id": 6, "position": {"x": 360, "y": -120}, "internal-data": {"model-name": "Display Float"} }
+		],
+		"connections": [
+			{ "outNodeId": 0, "outPortIndex": 0, "inNodeId": 2, "inPortIndex": 0 },
+			{ "outNodeId": 1, "outPortIndex": 0, "inNodeId": 2, "inPortIndex": 1 },
+			{ "outNodeId": 0, "outPortIndex": 0, "inNodeId": 3, "inPortIndex": 0 },
+			{ "outNodeId": 1, "outPortIndex": 0, "inNodeId": 3, "inPortIndex": 1 },
+			{ "outNodeId": 3, "outPortIndex": 0, "inNodeId": 4, "inPortIndex": 0 },
+			{ "outNodeId": 2, "outPortIndex": 0, "inNodeId": 4, "inPortIndex": 1 },
+			{ "outNodeId": 1, "outPortIndex": 0, "inNodeId": 4, "inPortIndex": 2 },
+			{ "outNodeId": 5, "outPortIndex": 0, "inNodeId": 6, "inPortIndex": 0 }
+		]
+	})json").object();
+
+	QString summary;
+	const auto docOpt = BlueprintDocument::fromLegacyV1Json(v1, catalog, QStringLiteral("LegacyMathV1"), &summary);
+	LG_CHECK(docOpt.has_value());
+	LG_CHECK(docOpt->className == QStringLiteral("LegacyMathV1"));
+	LG_CHECK(docOpt->variables.size() == 2);
+	LG_CHECK(docOpt->eventGraph().nodes.size() == 7);
+	LG_CHECK(docOpt->eventGraph().wires.size() == 8);
+	LG_CHECK(!summary.isEmpty());
+
+	const CSharpComponentBackend backend;
+	const CompileResult res = backend.compile(*docOpt, types, catalog);
+	LG_CHECK(res.ok);
+	LG_CHECK(res.generatedCode.contains(QStringLiteral("public partial class LegacyMathV1 : Component")));
+}
+
 } // namespace
 
 int main(int argc, char *argv[])
@@ -636,8 +679,9 @@ int main(int argc, char *argv[])
 			return 2;
 
 		testRerouteAndCommentBoxes();
+		testLegacyV1Migration();
 
-		int passed = 7;
+		int passed = 8;
 		if (!catalogPath.isEmpty())
 		{
 			const QString apiCs = testApiCatalogLoadAndCompile(catalogPath);

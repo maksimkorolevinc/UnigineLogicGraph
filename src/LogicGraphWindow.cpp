@@ -38,6 +38,7 @@
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QShortcut>
+#include <QSizePolicy>
 #include <QSplitter>
 #include <QTabBar>
 #include <QTextStream>
@@ -217,28 +218,25 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	m_view->setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
 	m_view->setScaleRange(0.2, 3.0);
 
-	// Left sidebar: Variables (top) + Node Palette & Project C# (bottom)
-	auto *leftSplitter = new QSplitter(Qt::Vertical, this);
-	leftSplitter->setHandleWidth(1);
-	leftSplitter->addWidget(m_myBlueprint);
-	leftSplitter->addWidget(m_palette);
-	leftSplitter->setSizes({210, 480});
-	m_leftSidebar = leftSplitter;
-	m_leftSidebar->setMinimumWidth(200);
+	// Left sidebar: unified 3-tab panel (My Graph | Nodes | Project)
+	m_palette->prependPrimaryTab(m_myBlueprint, QStringLiteral("My Graph"));
+	m_leftSidebar = m_palette;
+	m_leftSidebar->setMinimumWidth(210);
 
-	// Center column: Graph Tabs + Graph View + Compile Output log
+	// Center column: Graph Tabs + Graph View + collapsible Output Log
 	m_graphTabs = new QTabBar(this);
 	m_graphTabs->setObjectName(QStringLiteral("LogicGraphTabs"));
 	m_graphTabs->setExpanding(false);
 	m_graphTabs->setDrawBase(false);
 
+	m_compileOutput->setVisible(false);
 	auto *centerSplitter = new QSplitter(Qt::Vertical, this);
 	centerSplitter->setHandleWidth(1);
 	centerSplitter->addWidget(m_view);
 	centerSplitter->addWidget(m_compileOutput);
 	centerSplitter->setStretchFactor(0, 1);
 	centerSplitter->setStretchFactor(1, 0);
-	centerSplitter->setSizes({620, 88});
+	centerSplitter->setSizes({620, 110});
 
 	auto *centerContainer = new QWidget(this);
 	auto *centerLayout = new QVBoxLayout(centerContainer);
@@ -259,58 +257,110 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	mainSplitter->setStretchFactor(0, 0);
 	mainSplitter->setStretchFactor(1, 1);
 	mainSplitter->setStretchFactor(2, 0);
-	mainSplitter->setSizes({240, 1000, 260});
+	mainSplitter->setSizes({245, 995, 260});
 
 	auto *toolbar = new QToolBar(this);
 	toolbar->setObjectName(QStringLiteral("LogicGraphToolBar"));
 	toolbar->setMovable(false);
 
-	QAction *leftToggle = toolbar->addAction(QStringLiteral("Palette"));
-	leftToggle->setCheckable(true);
-	leftToggle->setChecked(true);
-	connect(leftToggle, &QAction::toggled, m_leftSidebar, &QWidget::setVisible);
+	// Left group: File ▾, Save, Undo, Redo, Compile, Attach [, Open Asset]
+	auto *fileBtn = new QToolButton(toolbar);
+	fileBtn->setText(QStringLiteral("File"));
+	fileBtn->setPopupMode(QToolButton::InstantPopup);
+	fileBtn->setAutoRaise(true);
+	fileBtn->setProperty("lgCompact", true);
+	auto *fileMenu = new QMenu(fileBtn);
+	fileMenu->addAction(QStringLiteral("New Empty Graph"), this, &LogicGraphWindow::onNewGraph);
+	fileMenu->addAction(QStringLiteral("New Blueprint Asset..."), this, &LogicGraphWindow::onCreateNewGraphAsset);
+	fileMenu->addAction(QStringLiteral("Open..."), this, &LogicGraphWindow::onOpenGraph);
+	fileMenu->addSeparator();
+	fileMenu->addAction(QStringLiteral("Save (Ctrl+S)"), this, &LogicGraphWindow::onSaveGraph);
+	fileMenu->addAction(QStringLiteral("Save As... (Ctrl+Shift+S)"), this, &LogicGraphWindow::onSaveGraphAs);
+	fileMenu->addSeparator();
+	fileMenu->addAction(QStringLiteral("Load Demo Blueprint"), this, &LogicGraphWindow::onSpawnDemoBlueprint);
+	fileBtn->setMenu(fileMenu);
+	toolbar->addWidget(fileBtn);
 
-	QAction *detailsToggle = toolbar->addAction(QStringLiteral("Details"));
-	detailsToggle->setCheckable(true);
-	detailsToggle->setChecked(true);
-	connect(detailsToggle, &QAction::toggled, m_detailsPanel, &QWidget::setVisible);
-	toolbar->addSeparator();
-
-	toolbar->addAction(QStringLiteral("New"), this, &LogicGraphWindow::onNewGraph);
-	toolbar->addAction(QStringLiteral("Open..."), this, &LogicGraphWindow::onOpenGraph);
 	toolbar->addAction(QStringLiteral("Save"), this, &LogicGraphWindow::onSaveGraph);
-	toolbar->addAction(QStringLiteral("Save As..."), this, &LogicGraphWindow::onSaveGraphAs);
 	toolbar->addSeparator();
 
 	toolbar->addAction(m_scene->undoStack().createUndoAction(this, QStringLiteral("Undo")));
 	toolbar->addAction(m_scene->undoStack().createRedoAction(this, QStringLiteral("Redo")));
 	toolbar->addSeparator();
 
-	toolbar->addAction(QStringLiteral("Auto Layout"), this, &LogicGraphWindow::onAutoLayout);
-	toolbar->addAction(QStringLiteral("Fit View"), this, &LogicGraphWindow::onFitView);
-	toolbar->addAction(QStringLiteral("Demo Blueprint"), this, &LogicGraphWindow::onSpawnDemoBlueprint);
-	toolbar->addSeparator();
-
 	QAction *compileAct = toolbar->addAction(QStringLiteral("Compile"), this, &LogicGraphWindow::onCompileBlueprint);
+	compileAct->setToolTip(QStringLiteral("Compile Blueprint to C# (F7 / Ctrl+B)"));
 	if (QWidget *compileBtn = toolbar->widgetForAction(compileAct))
 		compileBtn->setObjectName(QStringLiteral("LogicGraphCompileButton"));
 	m_attachAction = toolbar->addAction(QStringLiteral("Attach to Selected"), this, &LogicGraphWindow::onAttachToSelectedNodes);
 	m_attachAction->setToolTip(QStringLiteral("Attach this compiled component to currently selected node(s) in the UNIGINE scene"));
 	m_openSelectedAssetAction = toolbar->addAction(QStringLiteral("Open Asset"), this, &LogicGraphWindow::onOpenSelectedEditorAsset);
 	m_openSelectedAssetAction->setVisible(false);
-	toolbar->addSeparator();
-	toolbar->addAction(QStringLiteral("Index Project C#"), this, &LogicGraphWindow::onIndexProjectCSharp);
-	toolbar->addAction(QStringLiteral("Reload Catalogs"), this, &LogicGraphWindow::onReloadCatalogs);
+
+	auto *spacer = new QWidget(toolbar);
+	spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+	toolbar->addWidget(spacer);
+
+	// Right group: View ▾, Tools ▾
+	auto *viewBtn = new QToolButton(toolbar);
+	viewBtn->setText(QStringLiteral("View"));
+	viewBtn->setPopupMode(QToolButton::InstantPopup);
+	viewBtn->setAutoRaise(true);
+	viewBtn->setProperty("lgCompact", true);
+	auto *viewMenu = new QMenu(viewBtn);
+	QAction *leftToggle = viewMenu->addAction(QStringLiteral("Left Panel"));
+	leftToggle->setCheckable(true);
+	leftToggle->setChecked(true);
+	connect(leftToggle, &QAction::toggled, m_leftSidebar, &QWidget::setVisible);
+
+	QAction *detailsToggle = viewMenu->addAction(QStringLiteral("Inspector"));
+	detailsToggle->setCheckable(true);
+	detailsToggle->setChecked(true);
+	connect(detailsToggle, &QAction::toggled, m_detailsPanel, &QWidget::setVisible);
+
+	m_outputLogViewAction = viewMenu->addAction(QStringLiteral("Output Log"));
+	m_outputLogViewAction->setCheckable(true);
+	m_outputLogViewAction->setChecked(false);
+	connect(m_outputLogViewAction, &QAction::toggled, this, &LogicGraphWindow::setOutputLogVisible);
+
+	viewMenu->addSeparator();
+	viewMenu->addAction(QStringLiteral("Frame / Fit (F)"), this, &LogicGraphWindow::onFrameSelectionOrFit);
+	viewMenu->addAction(QStringLiteral("Auto Layout"), this, &LogicGraphWindow::onAutoLayout);
+	viewBtn->setMenu(viewMenu);
+	toolbar->addWidget(viewBtn);
+
+	auto *toolsBtn = new QToolButton(toolbar);
+	toolsBtn->setText(QStringLiteral("Tools"));
+	toolsBtn->setPopupMode(QToolButton::InstantPopup);
+	toolsBtn->setAutoRaise(true);
+	toolsBtn->setProperty("lgCompact", true);
+	auto *toolsMenu = new QMenu(toolsBtn);
+	toolsMenu->addAction(QStringLiteral("Add Comment Box (C)"), this, &LogicGraphWindow::onAddCommentBox);
+	toolsMenu->addSeparator();
+	toolsMenu->addAction(QStringLiteral("Index Project C#"), this, &LogicGraphWindow::onIndexProjectCSharp);
+	toolsMenu->addAction(QStringLiteral("Reload Node Catalogs"), this, &LogicGraphWindow::onReloadCatalogs);
+	toolsBtn->setMenu(toolsMenu);
+	toolbar->addWidget(toolsBtn);
 
 	// Bottom status bar
 	auto *statusBar = new QFrame(this);
 	statusBar->setObjectName(QStringLiteral("LogicGraphStatusBar"));
 	auto *statusLayout = new QHBoxLayout(statusBar);
-	statusLayout->setContentsMargins(8, 3, 8, 3);
+	statusLayout->setContentsMargins(8, 2, 8, 2);
 	statusLayout->setSpacing(4);
 
 	m_statusLabel = new QLabel(statusBar);
 	m_statusLabel->setProperty("lgRole", QStringLiteral("status"));
+
+	m_logToggleBtn = new QToolButton(statusBar);
+	m_logToggleBtn->setText(QStringLiteral("Log"));
+	m_logToggleBtn->setCheckable(true);
+	m_logToggleBtn->setChecked(false);
+	m_logToggleBtn->setAutoRaise(true);
+	m_logToggleBtn->setProperty("lgCompact", true);
+	m_logToggleBtn->setFixedHeight(20);
+	m_logToggleBtn->setToolTip(QStringLiteral("Toggle Compile / Output Log"));
+	connect(m_logToggleBtn, &QToolButton::toggled, this, &LogicGraphWindow::setOutputLogVisible);
 
 	auto *zoomOutBtn = new QToolButton(statusBar);
 	zoomOutBtn->setText(QStringLiteral("-"));
@@ -351,6 +401,7 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	connect(m_view, &QtNodes::GraphicsView::scaleChanged, this, &LogicGraphWindow::updateZoomLabel);
 
 	statusLayout->addWidget(m_statusLabel, 1);
+	statusLayout->addWidget(m_logToggleBtn);
 	statusLayout->addWidget(zoomOutBtn);
 	statusLayout->addWidget(m_zoomLabel);
 	statusLayout->addWidget(zoomInBtn);
@@ -383,7 +434,12 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	connect(m_myBlueprint, &Editor::MyBlueprintPanel::functionSelected, m_detailsPanel, &Editor::DetailsPanel::inspectFunction);
 	connect(m_myBlueprint, &Editor::MyBlueprintPanel::functionOpenRequested, this, &LogicGraphWindow::onSwitchActiveGraph);
 	connect(m_myBlueprint, &Editor::MyBlueprintPanel::classSettingsRequested, m_detailsPanel, &Editor::DetailsPanel::inspectClassSettings);
+	connect(m_detailsPanel, &Editor::DetailsPanel::compileRequested, this, &LogicGraphWindow::onCompileBlueprint);
+	connect(m_detailsPanel, &Editor::DetailsPanel::attachRequested, this, &LogicGraphWindow::onAttachToSelectedNodes);
 	connect(m_compileOutput, &Editor::CompileOutputPanel::diagnosticActivated, this, &LogicGraphWindow::onDiagnosticActivated);
+	connect(m_compileOutput, &Editor::CompileOutputPanel::closeRequested, this, [this]() {
+		setOutputLogVisible(false);
+	});
 
 	connect(m_scene, &QtNodes::BasicGraphicsScene::nodeSelected, m_detailsPanel, &Editor::DetailsPanel::inspectNode);
 	connect(m_scene, &Editor::BlueprintGraphicsScene::commentBoxSelected, m_detailsPanel, &Editor::DetailsPanel::inspectCommentBox);
@@ -943,6 +999,8 @@ void LogicGraphWindow::onCompileBlueprint()
 	if (!result.ok)
 	{
 		m_compileOutput->setCompileResult(result);
+		updateLogToggleText();
+		setOutputLogVisible(true);
 		Unigine::Log::error("[LogicGraph] Compile failed for '%s' (%d issue(s)).\n",
 			result.fileName.toUtf8().constData(),
 			static_cast<int>(result.diagnostics.size()));
@@ -1005,6 +1063,8 @@ void LogicGraphWindow::onCompileBlueprint()
 	}
 
 	m_compileOutput->setCompileResult(result, targetPath);
+	updateLogToggleText();
+	setOutputLogVisible(true);
 	if (notified)
 		m_compileOutput->appendStatusMessage(QStringLiteral("[Asset] Synced %1 with UNIGINE AssetManager").arg(m_lastCompiledCsVirtualPath));
 	if (m_palette)
@@ -1030,6 +1090,7 @@ void LogicGraphWindow::onAttachToSelectedNodes()
 			m_compileOutput->appendStatusMessage(
 				QStringLiteral("[Scene] Select one or more nodes in World Hierarchy or Viewport first."),
 				true);
+			setOutputLogVisible(true);
 		}
 		return;
 	}
@@ -1084,6 +1145,7 @@ void LogicGraphWindow::onAttachToSelectedNodes()
 			QStringLiteral("[Scene] Compiling '%1' and waiting for UNIGINE C# compilation before attaching to %2 node(s)...")
 				.arg(doc.className)
 				.arg(nodeIds.size()));
+		setOutputLogVisible(true);
 	}
 	onCompileBlueprint();
 }
@@ -1210,6 +1272,7 @@ void LogicGraphWindow::onIndexProjectCSharp()
 		}
 	});
 
+	setOutputLogVisible(true);
 	m_compileOutput->appendStatusMessage(QStringLiteral("[Indexer] Scanning %1...").arg(QFileInfo(projAsmPath).fileName()));
 	m_indexerProcess->start(
 		QStringLiteral("dotnet"),
@@ -1630,6 +1693,32 @@ void LogicGraphWindow::updateSceneSelectionActions()
 	}
 }
 
+void LogicGraphWindow::setOutputLogVisible(bool visible)
+{
+	if (m_compileOutput)
+		m_compileOutput->setVisible(visible);
+	if (m_outputLogViewAction)
+	{
+		const bool prev = m_outputLogViewAction->blockSignals(true);
+		m_outputLogViewAction->setChecked(visible);
+		m_outputLogViewAction->blockSignals(prev);
+	}
+	if (m_logToggleBtn)
+	{
+		const bool prev = m_logToggleBtn->blockSignals(true);
+		m_logToggleBtn->setChecked(visible);
+		m_logToggleBtn->blockSignals(prev);
+	}
+}
+
+void LogicGraphWindow::updateLogToggleText()
+{
+	if (!m_logToggleBtn || !m_compileOutput)
+		return;
+	const int errs = m_compileOutput->errorCount();
+	m_logToggleBtn->setText(errs > 0 ? QStringLiteral("Log (%1 err)").arg(errs) : QStringLiteral("Log"));
+}
+
 void LogicGraphWindow::clearPendingAttach()
 {
 	m_pendingAttachClassName.clear();
@@ -1718,20 +1807,40 @@ bool LogicGraphWindow::loadFromFile(const QString &filePath)
 		return false;
 
 	const QJsonObject root = doc.object();
-	if (root.value(QStringLiteral("schemaVersion")).toInt(0) != 2)
-	{
-		QMessageBox::information(
-			this,
-			QStringLiteral("Legacy Graph Format"),
-			QStringLiteral("This file uses the legacy v1 prototype format.\nUse 'Demo Blueprint' or open 'sample_blueprint_mover.ugraph' for Blueprint v2."));
-		return false;
-	}
+	std::optional<Core::BlueprintDocument> parsed;
+	bool migratedFromV1 = false;
+	QString migrationSummary;
 
-	QString parseErr;
-	auto parsed = Core::BlueprintDocument::fromJson(root, &parseErr);
-	if (!parsed)
+	if (root.value(QStringLiteral("schemaVersion")).toInt(0) == 2)
 	{
-		QMessageBox::warning(this, QStringLiteral("Logic Graph"), parseErr);
+		QString parseErr;
+		parsed = Core::BlueprintDocument::fromJson(root, &parseErr);
+		if (!parsed)
+		{
+			QMessageBox::warning(this, QStringLiteral("Logic Graph"), parseErr);
+			return false;
+		}
+	}
+	else if (root.value(QStringLiteral("nodes")).isArray())
+	{
+		parsed = Core::BlueprintDocument::fromLegacyV1Json(
+			root,
+			m_graphModel->catalog(),
+			sanitizeClassNameFromFile(filePath),
+			&migrationSummary);
+		if (!parsed)
+		{
+			QMessageBox::warning(this, QStringLiteral("Logic Graph"), QStringLiteral("Could not migrate legacy v1 graph:\n%1").arg(filePath));
+			return false;
+		}
+		migratedFromV1 = true;
+	}
+	else
+	{
+		QMessageBox::warning(
+			this,
+			QStringLiteral("Unsupported Graph Format"),
+			QStringLiteral("File '%1' is neither Blueprint v2 nor a recognized v1 graph.").arg(QFileInfo(filePath).fileName()));
 		return false;
 	}
 
@@ -1739,17 +1848,26 @@ bool LogicGraphWindow::loadFromFile(const QString &filePath)
 	m_suppressDirtyTracking = true;
 	m_scene->clearScene();
 	m_compileOutput->clear();
+	updateLogToggleText();
 	m_graphModel->loadDocument(std::move(*parsed));
 	m_currentFilePath = QFileInfo(filePath).absoluteFilePath();
 	m_lastCompiledCsVirtualPath.clear();
 	m_suppressDirtyTracking = false;
 
-	markDirty(false);
+	markDirty(migratedFromV1);
 	updateWindowTitle();
 	onFitView();
 	updateStatusBar();
 	if (m_detailsPanel)
 		m_detailsPanel->refresh();
+
+	if (migratedFromV1 && m_compileOutput)
+	{
+		m_compileOutput->appendStatusMessage(
+			QStringLiteral("[Migration] Auto-upgraded legacy v1 '%1' to Blueprint v2 (%2). Review and press Ctrl+S to save.")
+				.arg(QFileInfo(filePath).fileName(), migrationSummary));
+		setOutputLogVisible(true);
+	}
 	return true;
 }
 
@@ -1759,18 +1877,19 @@ void LogicGraphWindow::updateStatusBar()
 		return;
 
 	const size_t nodeCount = m_graphModel->allNodeIds().size();
-	const size_t catalogCount = m_graphModel->catalog().allNodes().size();
 	const QString baseText = m_currentFilePath.isEmpty()
 		? m_graphModel->document().className
 		: QFileInfo(m_currentFilePath).fileName();
 	const QString fileText = m_dirty ? (baseText + QLatin1Char('*')) : baseText;
 
 	m_statusLabel->setText(
-		QStringLiteral("%1   |   %2   |   Nodes: %3   |   Catalog: %4   |   Compile: F7 / Ctrl+B   |   Frame: F   |   Dup: Ctrl+D")
+		QStringLiteral("%1  ·  %2  ·  %3 nodes")
 			.arg(fileText)
 			.arg(m_graphModel->activeGraph().name)
-			.arg(nodeCount)
-			.arg(catalogCount));
+			.arg(nodeCount));
+	m_statusLabel->setToolTip(
+		QStringLiteral("Catalog: %1 nodes\nShortcuts: F7 / Ctrl+B Compile | Ctrl+S Save | F Frame | Ctrl+D Duplicate | C Comment")
+			.arg(m_graphModel->catalog().allNodes().size()));
 }
 
 void LogicGraphWindow::updateZoomLabel(double scale)

@@ -1,112 +1,61 @@
 {
-    "connections": [
+  "schemaVersion": 2,
+  "className": "MathBranchDemo",
+  "baseClass": "Component",
+  "variables": [
+    {
+      "id": "var_a",
+      "name": "valueA",
+      "typeId": "core.float",
+      "defaultValue": 12.5,
+      "showInEditor": true,
+      "category": "Inputs"
+    },
+    {
+      "id": "var_b",
+      "name": "valueB",
+      "typeId": "core.float",
+      "defaultValue": 5.0,
+      "showInEditor": true,
+      "category": "Inputs"
+    }
+  ],
+  "graphs": [
+    {
+      "id": "event_graph",
+      "name": "EventGraph",
+      "isEventGraph": true,
+      "nodes": [
+        { "id": 1, "descriptorId": "core.event.init", "position": { "x": -420, "y": -140 }, "properties": { "methodName": "Init" } },
+        { "id": 2, "descriptorId": "core.var.get", "position": { "x": -420, "y": 0 }, "properties": { "variableId": "var_a" } },
+        { "id": 3, "descriptorId": "core.var.get", "position": { "x": -420, "y": 110 }, "properties": { "variableId": "var_b" } },
+        { "id": 4, "descriptorId": "core.math.add_float", "position": { "x": -160, "y": -20 } },
+        { "id": 5, "descriptorId": "core.logic.compare_float", "position": { "x": -160, "y": 120 }, "properties": { "op": ">" } },
+        { "id": 6, "descriptorId": "core.logic.select_float", "position": { "x": 110, "y": 20 } },
+        { "id": 7, "descriptorId": "core.string.concat", "position": { "x": 360, "y": 0 }, "pinDefaultValues": { "a": "Result: ", "separator": "" } },
+        { "id": 8, "descriptorId": "unigine.debug.log_message", "position": { "x": 620, "y": -140 } }
+      ],
+      "wires": [
+        { "id": 9, "fromNodeId": 1, "fromPinId": "exec", "toNodeId": 8, "toPinId": "exec" },
+        { "id": 10, "fromNodeId": 2, "fromPinId": "value", "toNodeId": 4, "toPinId": "a" },
+        { "id": 11, "fromNodeId": 3, "fromPinId": "value", "toNodeId": 4, "toPinId": "b" },
+        { "id": 12, "fromNodeId": 2, "fromPinId": "value", "toNodeId": 5, "toPinId": "a" },
+        { "id": 13, "fromNodeId": 3, "fromPinId": "value", "toNodeId": 5, "toPinId": "b" },
+        { "id": 14, "fromNodeId": 5, "fromPinId": "result", "toNodeId": 6, "toPinId": "condition" },
+        { "id": 15, "fromNodeId": 4, "fromPinId": "result", "toNodeId": 6, "toPinId": "a" },
+        { "id": 16, "fromNodeId": 3, "fromPinId": "value", "toNodeId": 6, "toPinId": "b" },
+        { "id": 17, "fromNodeId": 6, "fromPinId": "result", "toNodeId": 7, "toPinId": "b" },
+        { "id": 18, "fromNodeId": 7, "fromPinId": "result", "toNodeId": 8, "toPinId": "message" }
+      ],
+      "comments": [
         {
-            "inNodeId": 2,
-            "inPortIndex": 0,
-            "outNodeId": 0,
-            "outPortIndex": 0
-        },
-        {
-            "inNodeId": 2,
-            "inPortIndex": 1,
-            "outNodeId": 1,
-            "outPortIndex": 0
-        },
-        {
-            "inNodeId": 3,
-            "inPortIndex": 0,
-            "outNodeId": 0,
-            "outPortIndex": 0
-        },
-        {
-            "inNodeId": 3,
-            "inPortIndex": 1,
-            "outNodeId": 1,
-            "outPortIndex": 0
-        },
-        {
-            "inNodeId": 4,
-            "inPortIndex": 0,
-            "outNodeId": 3,
-            "outPortIndex": 0
-        },
-        {
-            "inNodeId": 4,
-            "inPortIndex": 1,
-            "outNodeId": 2,
-            "outPortIndex": 0
-        },
-        {
-            "inNodeId": 4,
-            "inPortIndex": 2,
-            "outNodeId": 1,
-            "outPortIndex": 0
-        },
-        {
-            "inNodeId": 5,
-            "inPortIndex": 0,
-            "outNodeId": 4,
-            "outPortIndex": 0
-        },
-        {
-            "inNodeId": 6,
-            "inPortIndex": 0,
-            "outNodeId": 3,
-            "outPortIndex": 0
+          "id": 19,
+          "title": "Math + Compare + Select",
+          "position": { "x": -460, "y": -190 },
+          "size": { "w": 1340, "h": 420 },
+          "colorHex": "#487556"
         }
-    ],
-    "nodes": [
-        {
-            "id": 0,
-            "internal-data": {
-                "model-name": "Float Constant",
-                "value": 12.5
-            },
-            "position": { "x": -420.0, "y": -120.0 }
-        },
-        {
-            "id": 1,
-            "internal-data": {
-                "model-name": "Float Constant",
-                "value": 5.0
-            },
-            "position": { "x": -420.0, "y": 40.0 }
-        },
-        {
-            "id": 2,
-            "internal-data": {
-                "model-name": "Add"
-            },
-            "position": { "x": -160.0, "y": -110.0 }
-        },
-        {
-            "id": 3,
-            "internal-data": {
-                "model-name": "Compare Float",
-                "op": 4
-            },
-            "position": { "x": -160.0, "y": 50.0 }
-        },
-        {
-            "id": 4,
-            "internal-data": {
-                "model-name": "Branch (Select Float)"
-            },
-            "position": { "x": 110.0, "y": -40.0 }
-        },
-        {
-            "id": 5,
-            "internal-data": {
-                "model-name": "Display Float"
-            },
-            "position": { "x": 360.0, "y": -50.0 }
-        },
-        {
-            "id": 6,
-            "internal-data": {
-                "model-name": "Display Bool"
-            },
-            "position": { "x": 360.0, "y": 80.0 }
-        }
-    ]
+      ]
+    }
+  ]
 }

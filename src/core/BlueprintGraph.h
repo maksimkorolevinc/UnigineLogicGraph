@@ -123,6 +123,11 @@ public:
 
 	QJsonObject toJson() const;
 	static std::optional<BlueprintDocument> fromJson(const QJsonObject &json, QString *errorOut = nullptr);
+	static std::optional<BlueprintDocument> fromLegacyV1Json(
+		const QJsonObject &json,
+		const NodeCatalog &catalog,
+		const QString &fallbackClassName = {},
+		QString *summaryOut = nullptr);
 };
 
 } // namespace LogicGraph::Core

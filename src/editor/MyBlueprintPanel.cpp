@@ -7,6 +7,7 @@
 #include <QMimeData>
 #include <QPainter>
 #include <QPixmap>
+#include <QSplitter>
 #include <QToolButton>
 #include <QVBoxLayout>
 
@@ -94,29 +95,37 @@ MyBlueprintPanel::MyBlueprintPanel(BlueprintGraphModel *model, QWidget *parent)
 	root->setContentsMargins(6, 6, 6, 6);
 	root->setSpacing(6);
 
+	auto *split = new QSplitter(Qt::Vertical, this);
+	split->setHandleWidth(1);
+
 	// --- Functions section ---
+	auto *funcContainer = new QWidget(split);
+	auto *funcLayout = new QVBoxLayout(funcContainer);
+	funcLayout->setContentsMargins(0, 0, 0, 4);
+	funcLayout->setSpacing(4);
+
 	auto *funcRow = new QHBoxLayout();
 	funcRow->setContentsMargins(0, 0, 0, 0);
 	funcRow->setSpacing(3);
 
-	auto *funcTitle = new QLabel(QStringLiteral("Functions"), this);
-	funcTitle->setProperty("lgRole", QStringLiteral("panelHeader"));
+	auto *funcTitle = new QLabel(QStringLiteral("Functions"), funcContainer);
+	funcTitle->setProperty("lgRole", QStringLiteral("sectionHeader"));
 
-	auto *classBtn = new QToolButton(this);
+	auto *classBtn = new QToolButton(funcContainer);
 	classBtn->setText(QStringLiteral("Class"));
 	classBtn->setToolTip(QStringLiteral("Edit Blueprint Class Settings"));
 	classBtn->setAutoRaise(true);
 	classBtn->setProperty("lgCompact", true);
 	classBtn->setFixedHeight(20);
 
-	auto *addFuncBtn = new QToolButton(this);
+	auto *addFuncBtn = new QToolButton(funcContainer);
 	addFuncBtn->setText(QStringLiteral("+"));
 	addFuncBtn->setToolTip(QStringLiteral("Add Blueprint Function"));
 	addFuncBtn->setAutoRaise(true);
 	addFuncBtn->setProperty("lgIconBtn", true);
 	addFuncBtn->setFixedSize(20, 20);
 
-	auto *delFuncBtn = new QToolButton(this);
+	auto *delFuncBtn = new QToolButton(funcContainer);
 	delFuncBtn->setText(QStringLiteral("-"));
 	delFuncBtn->setToolTip(QStringLiteral("Remove Selected Function"));
 	delFuncBtn->setAutoRaise(true);
@@ -128,25 +137,31 @@ MyBlueprintPanel::MyBlueprintPanel(BlueprintGraphModel *model, QWidget *parent)
 	funcRow->addWidget(addFuncBtn);
 	funcRow->addWidget(delFuncBtn);
 
-	m_funcList = new DraggableFunctionList(this);
-	m_funcList->setMaximumHeight(130);
+	m_funcList = new DraggableFunctionList(funcContainer);
+	funcLayout->addLayout(funcRow);
+	funcLayout->addWidget(m_funcList, 1);
 
 	// --- Variables section ---
+	auto *varContainer = new QWidget(split);
+	auto *varLayout = new QVBoxLayout(varContainer);
+	varLayout->setContentsMargins(0, 4, 0, 0);
+	varLayout->setSpacing(4);
+
 	auto *topRow = new QHBoxLayout();
 	topRow->setContentsMargins(0, 0, 0, 0);
 	topRow->setSpacing(3);
 
-	auto *title = new QLabel(QStringLiteral("Variables"), this);
-	title->setProperty("lgRole", QStringLiteral("panelHeader"));
+	auto *title = new QLabel(QStringLiteral("Variables"), varContainer);
+	title->setProperty("lgRole", QStringLiteral("sectionHeader"));
 
-	auto *addBtn = new QToolButton(this);
+	auto *addBtn = new QToolButton(varContainer);
 	addBtn->setText(QStringLiteral("+"));
 	addBtn->setToolTip(QStringLiteral("Add Variable"));
 	addBtn->setAutoRaise(true);
 	addBtn->setProperty("lgIconBtn", true);
 	addBtn->setFixedSize(20, 20);
 
-	auto *delBtn = new QToolButton(this);
+	auto *delBtn = new QToolButton(varContainer);
 	delBtn->setText(QStringLiteral("-"));
 	delBtn->setToolTip(QStringLiteral("Remove Selected Variable"));
 	delBtn->setAutoRaise(true);
@@ -157,15 +172,17 @@ MyBlueprintPanel::MyBlueprintPanel(BlueprintGraphModel *model, QWidget *parent)
 	topRow->addWidget(addBtn);
 	topRow->addWidget(delBtn);
 
-	m_list = new DraggableVariableList(this);
-	auto *hint = new QLabel(QStringLiteral("Drag or double-click onto canvas / tab"), this);
-	hint->setProperty("lgRole", QStringLiteral("muted"));
+	m_list = new DraggableVariableList(varContainer);
+	varLayout->addLayout(topRow);
+	varLayout->addWidget(m_list, 1);
 
-	root->addLayout(funcRow);
-	root->addWidget(m_funcList);
-	root->addLayout(topRow);
-	root->addWidget(m_list, 1);
-	root->addWidget(hint);
+	split->addWidget(funcContainer);
+	split->addWidget(varContainer);
+	split->setStretchFactor(0, 2);
+	split->setStretchFactor(1, 3);
+	split->setSizes({180, 280});
+
+	root->addWidget(split, 1);
 
 	connect(classBtn, &QToolButton::clicked, this, [this]() {
 		m_funcList->clearSelection();
@@ -215,9 +232,15 @@ void MyBlueprintPanel::refresh()
 			item->setData(kRoleGraphId, fg.id);
 			item->setData(kRoleIsEventGraph, fg.isEventGraph);
 			if (fg.isEventGraph)
+			{
 				item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+				item->setToolTip(QStringLiteral("Double-click to open EventGraph"));
+			}
 			else
+			{
 				item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsDragEnabled);
+				item->setToolTip(QStringLiteral("Double-click tab to edit, or drag onto canvas to call '%1'").arg(fg.name));
+			}
 
 			if (fg.id == selectedFuncId)
 				m_funcList->setCurrentItem(item);
@@ -249,8 +272,8 @@ void MyBlueprintPanel::refresh()
 			auto *item = new QListWidgetItem(makeTypeDot(dotColor), label, m_list);
 			item->setData(kRoleVarId, v.id);
 			item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsDragEnabled);
-			if (!v.tooltip.isEmpty())
-				item->setToolTip(v.tooltip);
+			const QString baseTip = QStringLiteral("Drag onto canvas or double-click for Get/Set %1").arg(v.name);
+			item->setToolTip(v.tooltip.isEmpty() ? baseTip : (v.tooltip + QStringLiteral("\n") + baseTip));
 			if (v.id == selectedId)
 				m_list->setCurrentItem(item);
 		}

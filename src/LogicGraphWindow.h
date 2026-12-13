@@ -18,6 +18,7 @@ class QAction;
 class QProcess;
 class QTabBar;
 class QTimer;
+class QToolButton;
 
 namespace LogicGraph
 {
@@ -86,6 +87,8 @@ private:
 	void markDirty(bool dirty);
 	void updateWindowTitle();
 	void updateSceneSelectionActions();
+	void setOutputLogVisible(bool visible);
+	void updateLogToggleText();
 	void tryCompletePendingAttach();
 	void clearPendingAttach();
 	QString defaultGraphsDirectory() const;
@@ -108,6 +111,8 @@ private:
 	QLabel *m_zoomLabel = nullptr;
 	QAction *m_attachAction = nullptr;
 	QAction *m_openSelectedAssetAction = nullptr;
+	QAction *m_outputLogViewAction = nullptr;
+	QToolButton *m_logToggleBtn = nullptr;
 	QProcess *m_indexerProcess = nullptr;
 	QTimer *m_pendingAttachTimeout = nullptr;
 	QString m_currentFilePath;
