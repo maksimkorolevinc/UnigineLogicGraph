@@ -9,6 +9,7 @@ namespace LogicGraph::Editor
 namespace
 {
 constexpr int kRoleNodeId = Qt::UserRole + 1;
+constexpr int kRoleGraphId = Qt::UserRole + 2;
 } // namespace
 
 CompileOutputPanel::CompileOutputPanel(QWidget *parent)
@@ -77,6 +78,8 @@ void CompileOutputPanel::setCompileResult(const Codegen::CompileResult &result, 
 		item->setForeground(color);
 		if (d.nodeId != 0)
 			item->setData(kRoleNodeId, static_cast<qulonglong>(d.nodeId));
+		if (!d.graphId.isEmpty())
+			item->setData(kRoleGraphId, d.graphId);
 	}
 }
 
@@ -90,8 +93,9 @@ void CompileOutputPanel::onItemActivated(QListWidgetItem *item)
 	if (!item)
 		return;
 	const qulonglong id = item->data(kRoleNodeId).toULongLong();
-	if (id != 0)
-		Q_EMIT diagnosticActivated(static_cast<QtNodes::NodeId>(id));
+	const QString graphId = item->data(kRoleGraphId).toString();
+	if (id != 0 || !graphId.isEmpty())
+		Q_EMIT diagnosticActivated(graphId, static_cast<QtNodes::NodeId>(id));
 }
 
 } // namespace LogicGraph::Editor

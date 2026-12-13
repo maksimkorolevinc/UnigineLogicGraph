@@ -17,6 +17,8 @@ namespace
 {
 
 constexpr int kRoleVarId = Qt::UserRole + 1;
+constexpr int kRoleGraphId = Qt::UserRole + 2;
+constexpr int kRoleIsEventGraph = Qt::UserRole + 3;
 
 QIcon makeTypeDot(const QColor &c)
 {
@@ -57,6 +59,33 @@ QMimeData *DraggableVariableList::mimeData(const QList<QListWidgetItem *> &items
 	return mime;
 }
 
+DraggableFunctionList::DraggableFunctionList(QWidget *parent)
+	: QListWidget(parent)
+{
+	setDragEnabled(true);
+	setDragDropMode(QAbstractItemView::DragOnly);
+	setSelectionMode(QAbstractItemView::SingleSelection);
+}
+
+QStringList DraggableFunctionList::mimeTypes() const
+{
+	return {QString::fromLatin1(kFunctionMimeFormat)};
+}
+
+QMimeData *DraggableFunctionList::mimeData(const QList<QListWidgetItem *> &items) const
+{
+	if (items.isEmpty())
+		return nullptr;
+	if (items.first()->data(kRoleIsEventGraph).toBool())
+		return nullptr;
+	const QString graphId = items.first()->data(kRoleGraphId).toString();
+	if (graphId.isEmpty())
+		return nullptr;
+	auto *mime = new QMimeData();
+	mime->setData(QString::fromLatin1(kFunctionMimeFormat), graphId.toUtf8());
+	return mime;
+}
+
 MyBlueprintPanel::MyBlueprintPanel(BlueprintGraphModel *model, QWidget *parent)
 	: QWidget(parent)
 	, m_model(model)
@@ -65,16 +94,41 @@ MyBlueprintPanel::MyBlueprintPanel(BlueprintGraphModel *model, QWidget *parent)
 	root->setContentsMargins(6, 6, 6, 6);
 	root->setSpacing(6);
 
+	// --- Functions section ---
+	auto *funcRow = new QHBoxLayout();
+	funcRow->setContentsMargins(0, 0, 0, 0);
+	funcRow->setSpacing(4);
+
+	auto *funcTitle = new QLabel(QStringLiteral("Functions"), this);
+	funcTitle->setStyleSheet(QStringLiteral("QLabel { font-weight: 600; color: #dbe2ef; }"));
+
+	auto *classBtn = new QPushButton(QStringLiteral("Class"), this);
+	classBtn->setToolTip(QStringLiteral("Edit Blueprint Class Settings"));
+	classBtn->setFixedHeight(22);
+
+	auto *addFuncBtn = new QPushButton(QStringLiteral("+"), this);
+	addFuncBtn->setToolTip(QStringLiteral("Add Blueprint Function"));
+	addFuncBtn->setFixedSize(24, 22);
+
+	auto *delFuncBtn = new QPushButton(QStringLiteral("-"), this);
+	delFuncBtn->setToolTip(QStringLiteral("Remove Selected Function"));
+	delFuncBtn->setFixedSize(24, 22);
+
+	funcRow->addWidget(funcTitle, 1);
+	funcRow->addWidget(classBtn);
+	funcRow->addWidget(addFuncBtn);
+	funcRow->addWidget(delFuncBtn);
+
+	m_funcList = new DraggableFunctionList(this);
+	m_funcList->setMaximumHeight(130);
+
+	// --- Variables section ---
 	auto *topRow = new QHBoxLayout();
 	topRow->setContentsMargins(0, 0, 0, 0);
 	topRow->setSpacing(4);
 
 	auto *title = new QLabel(QStringLiteral("Variables"), this);
 	title->setStyleSheet(QStringLiteral("QLabel { font-weight: 600; color: #dbe2ef; }"));
-
-	auto *classBtn = new QPushButton(QStringLiteral("Class"), this);
-	classBtn->setToolTip(QStringLiteral("Edit Blueprint Class Settings"));
-	classBtn->setFixedHeight(22);
 
 	auto *addBtn = new QPushButton(QStringLiteral("+"), this);
 	addBtn->setToolTip(QStringLiteral("Add Variable"));
@@ -85,35 +139,77 @@ MyBlueprintPanel::MyBlueprintPanel(BlueprintGraphModel *model, QWidget *parent)
 	delBtn->setFixedSize(24, 22);
 
 	topRow->addWidget(title, 1);
-	topRow->addWidget(classBtn);
 	topRow->addWidget(addBtn);
 	topRow->addWidget(delBtn);
 
 	m_list = new DraggableVariableList(this);
-	auto *hint = new QLabel(QStringLiteral("Drag or double-click onto canvas"), this);
+	auto *hint = new QLabel(QStringLiteral("Drag or double-click onto canvas / tab"), this);
 	hint->setStyleSheet(QStringLiteral("QLabel { color: #848e9f; font-size: 10px; }"));
 
+	root->addLayout(funcRow);
+	root->addWidget(m_funcList);
 	root->addLayout(topRow);
 	root->addWidget(m_list, 1);
 	root->addWidget(hint);
 
 	connect(classBtn, &QPushButton::clicked, this, [this]() {
+		m_funcList->clearSelection();
 		m_list->clearSelection();
 		Q_EMIT classSettingsRequested();
 	});
+	connect(addFuncBtn, &QPushButton::clicked, this, &MyBlueprintPanel::onAddFunction);
+	connect(delFuncBtn, &QPushButton::clicked, this, &MyBlueprintPanel::onRemoveSelectedFunction);
+	connect(m_funcList, &QListWidget::itemSelectionChanged, this, &MyBlueprintPanel::onFunctionSelectionChanged);
+	connect(m_funcList, &QListWidget::itemDoubleClicked, this, &MyBlueprintPanel::onFunctionItemDoubleClicked);
+
 	connect(addBtn, &QPushButton::clicked, this, &MyBlueprintPanel::onAddVariable);
 	connect(delBtn, &QPushButton::clicked, this, &MyBlueprintPanel::onRemoveSelectedVariable);
 	connect(m_list, &QListWidget::itemSelectionChanged, this, &MyBlueprintPanel::onSelectionChanged);
 	connect(m_list, &QListWidget::itemDoubleClicked, this, &MyBlueprintPanel::onItemDoubleClicked);
 
 	if (m_model)
+	{
 		connect(m_model, &BlueprintGraphModel::variablesChanged, this, &MyBlueprintPanel::refresh);
+		connect(m_model, &BlueprintGraphModel::graphsChanged, this, &MyBlueprintPanel::refresh);
+		connect(m_model, &BlueprintGraphModel::activeGraphChanged, this, &MyBlueprintPanel::refresh);
+	}
 
 	refresh();
 }
 
 void MyBlueprintPanel::refresh()
 {
+	QString selectedFuncId;
+	if (QListWidgetItem *curF = m_funcList->currentItem())
+		selectedFuncId = curF->data(kRoleGraphId).toString();
+
+	const bool funcBlocked = m_funcList->blockSignals(true);
+	m_funcList->clear();
+	if (m_model)
+	{
+		for (const Core::FunctionGraph &fg : m_model->document().graphs)
+		{
+			const QColor dotColor = fg.isEventGraph
+				? QColor(208, 72, 72)
+				: (fg.isPure ? QColor(45, 168, 128) : QColor(72, 134, 210));
+			QString label = fg.name;
+			if (!fg.isEventGraph && fg.isPure)
+				label += QStringLiteral("  [Pure]");
+
+			auto *item = new QListWidgetItem(makeTypeDot(dotColor), label, m_funcList);
+			item->setData(kRoleGraphId, fg.id);
+			item->setData(kRoleIsEventGraph, fg.isEventGraph);
+			if (fg.isEventGraph)
+				item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+			else
+				item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsDragEnabled);
+
+			if (fg.id == selectedFuncId)
+				m_funcList->setCurrentItem(item);
+		}
+	}
+	m_funcList->blockSignals(funcBlocked);
+
 	QString selectedId;
 	if (QListWidgetItem *cur = m_list->currentItem())
 		selectedId = cur->data(kRoleVarId).toString();
@@ -157,6 +253,60 @@ void MyBlueprintPanel::detachModel()
 	}
 }
 
+void MyBlueprintPanel::onAddFunction()
+{
+	if (!m_model)
+		return;
+	const QString newId = m_model->addFunctionGraph(QStringLiteral("NewFunction"));
+	for (int i = 0; i < m_funcList->count(); ++i)
+	{
+		if (m_funcList->item(i)->data(kRoleGraphId).toString() == newId)
+		{
+			m_funcList->setCurrentRow(i);
+			break;
+		}
+	}
+	Q_EMIT functionOpenRequested(newId);
+	Q_EMIT functionSelected(newId);
+}
+
+void MyBlueprintPanel::onRemoveSelectedFunction()
+{
+	if (!m_model)
+		return;
+	QListWidgetItem *cur = m_funcList->currentItem();
+	if (!cur || cur->data(kRoleIsEventGraph).toBool())
+		return;
+	const QString graphId = cur->data(kRoleGraphId).toString();
+	if (m_model->removeFunctionGraph(graphId))
+		Q_EMIT classSettingsRequested();
+}
+
+void MyBlueprintPanel::onFunctionSelectionChanged()
+{
+	QListWidgetItem *cur = m_funcList->currentItem();
+	if (!cur)
+		return;
+	m_list->clearSelection();
+	if (cur->data(kRoleIsEventGraph).toBool())
+	{
+		Q_EMIT classSettingsRequested();
+		return;
+	}
+	const QString graphId = cur->data(kRoleGraphId).toString();
+	if (!graphId.isEmpty())
+		Q_EMIT functionSelected(graphId);
+}
+
+void MyBlueprintPanel::onFunctionItemDoubleClicked(QListWidgetItem *item)
+{
+	if (!item)
+		return;
+	const QString graphId = item->data(kRoleGraphId).toString();
+	if (!graphId.isEmpty())
+		Q_EMIT functionOpenRequested(graphId);
+}
+
 void MyBlueprintPanel::onAddVariable()
 {
 	if (!m_model)
@@ -197,6 +347,7 @@ void MyBlueprintPanel::onSelectionChanged()
 	QListWidgetItem *cur = m_list->currentItem();
 	if (!cur)
 		return;
+	m_funcList->clearSelection();
 	const QString varId = cur->data(kRoleVarId).toString();
 	if (!varId.isEmpty())
 		Q_EMIT variableSelected(varId);

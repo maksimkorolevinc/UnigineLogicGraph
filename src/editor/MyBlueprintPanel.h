@@ -20,6 +20,17 @@ protected:
 	QStringList mimeTypes() const override;
 };
 
+class DraggableFunctionList final : public QListWidget
+{
+	Q_OBJECT
+public:
+	explicit DraggableFunctionList(QWidget *parent = nullptr);
+
+protected:
+	QMimeData *mimeData(const QList<QListWidgetItem *> &items) const override;
+	QStringList mimeTypes() const override;
+};
+
 class MyBlueprintPanel final : public QWidget
 {
 	Q_OBJECT
@@ -34,9 +45,15 @@ public Q_SLOTS:
 Q_SIGNALS:
 	void variableSelected(const QString &variableId);
 	void variableDoubleClicked(const QString &variableId);
+	void functionSelected(const QString &graphId);
+	void functionOpenRequested(const QString &graphId);
 	void classSettingsRequested();
 
 private Q_SLOTS:
+	void onAddFunction();
+	void onRemoveSelectedFunction();
+	void onFunctionSelectionChanged();
+	void onFunctionItemDoubleClicked(QListWidgetItem *item);
 	void onAddVariable();
 	void onRemoveSelectedVariable();
 	void onSelectionChanged();
@@ -44,6 +61,7 @@ private Q_SLOTS:
 
 private:
 	BlueprintGraphModel *m_model = nullptr;
+	DraggableFunctionList *m_funcList = nullptr;
 	DraggableVariableList *m_list = nullptr;
 };
 

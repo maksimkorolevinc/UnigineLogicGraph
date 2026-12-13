@@ -25,6 +25,7 @@ public:
 public Q_SLOTS:
 	void inspectNode(QtNodes::NodeId nodeId);
 	void inspectVariable(const QString &variableId);
+	void inspectFunction(const QString &graphId);
 	void inspectClassSettings();
 	void refresh();
 	void detachModel();
@@ -34,6 +35,7 @@ private:
 	{
 		ClassSettings,
 		Variable,
+		Function,
 		Node
 	};
 
@@ -48,6 +50,7 @@ private:
 	Mode m_mode = Mode::ClassSettings;
 	QtNodes::NodeId m_nodeId = QtNodes::InvalidNodeId;
 	QString m_variableId;
+	QString m_functionGraphId;
 	bool m_updatingFromUi = false;
 };
 

@@ -11,6 +11,8 @@
 
 #include <memory>
 
+class QTabBar;
+
 namespace LogicGraph
 {
 
@@ -48,6 +50,7 @@ public Q_SLOTS:
 	void onSpawnNodeAtCenter(const QString &descriptorId);
 	void onNodeTypeDropped(const QString &descriptorId, const QPointF &scenePos);
 	void onVariableDropped(const QString &variableId, const QPointF &scenePos);
+	void onFunctionDropped(const QString &graphId, const QPointF &scenePos);
 	void onVariableDoubleClicked(const QString &variableId);
 	void onDraftConnectionDropped(
 		QtNodes::NodeId srcNodeId,
@@ -58,9 +61,13 @@ public Q_SLOTS:
 	void onCSharpFilesDropped(const QStringList &filePaths, const QPointF &scenePos);
 	void onScriptDoubleClicked(const QString &scriptFilePath);
 	void onGraphFileDropped(const QString &filePath);
-	void onDiagnosticActivated(QtNodes::NodeId nodeId);
+	void onDiagnosticActivated(const QString &graphId, QtNodes::NodeId nodeId);
+	void onSwitchActiveGraph(const QString &graphId);
+	void onDuplicateSelectedNodes();
+	void onFrameSelectionOrFit();
 
 private:
+	void rebuildGraphTabs();
 	bool saveToFile(const QString &filePath);
 	bool loadFromFile(const QString &filePath);
 	QString defaultGraphsDirectory() const;
@@ -75,6 +82,7 @@ private:
 	NodePaletteWidget *m_palette = nullptr;
 	Editor::DetailsPanel *m_detailsPanel = nullptr;
 	Editor::CompileOutputPanel *m_compileOutput = nullptr;
+	QTabBar *m_graphTabs = nullptr;
 	LogicGraphView *m_view = nullptr;
 	QWidget *m_leftSidebar = nullptr;
 	QLabel *m_statusLabel = nullptr;

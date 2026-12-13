@@ -24,6 +24,7 @@ struct CompileDiagnostic
 	quint64 nodeId = 0;
 	QString pinId;
 	QString message;
+	QString graphId;
 };
 
 struct CompileResult

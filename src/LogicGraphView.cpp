@@ -530,7 +530,8 @@ bool LogicGraphView::canAcceptMime(const QMimeData *mime)
 		return false;
 
 	if (mime->hasFormat(QString::fromLatin1(kNodeTypeMimeFormat)) ||
-		mime->hasFormat(QString::fromLatin1(kVariableMimeFormat)))
+		mime->hasFormat(QString::fromLatin1(kVariableMimeFormat)) ||
+		mime->hasFormat(QString::fromLatin1(kFunctionMimeFormat)))
 	{
 		return true;
 	}
@@ -616,6 +617,16 @@ void LogicGraphView::dropEvent(QDropEvent *event)
 		if (!varId.isEmpty())
 		{
 			Q_EMIT variableDropped(varId, scenePos);
+			event->acceptProposedAction();
+			return;
+		}
+	}
+	if (mime->hasFormat(QString::fromLatin1(kFunctionMimeFormat)))
+	{
+		const QString graphId = QString::fromUtf8(mime->data(QString::fromLatin1(kFunctionMimeFormat)));
+		if (!graphId.isEmpty())
+		{
+			Q_EMIT functionDropped(graphId, scenePos);
 			event->acceptProposedAction();
 			return;
 		}

@@ -804,6 +804,46 @@ void registerUnigineNodes(NodeCatalog &catalog)
 		QStringLiteral("Log.MessageLine({message});")));
 }
 
+void registerFunctionNodes(NodeCatalog &catalog)
+{
+	const QString kColorFuncHeader = QStringLiteral("#5E3C8B");
+
+	catalog.registerNode(makeEmitterNode(
+		QStringLiteral("core.func.entry"),
+		QStringLiteral("Function Entry"),
+		QStringLiteral("Functions"),
+		kColorFuncHeader,
+		false,
+		false,
+		{},
+		{},
+		QStringLiteral("Entry point for a user-defined Blueprint function.")));
+
+	catalog.registerNode(makeEmitterNode(
+		QStringLiteral("core.func.return"),
+		QStringLiteral("Return"),
+		QStringLiteral("Functions"),
+		kColorFuncHeader,
+		false,
+		false,
+		{PinDescriptor::execIn()},
+		{},
+		QStringLiteral("Returns from the current user-defined Blueprint function with its output parameters.")));
+
+	QJsonObject callProps;
+	callProps[QStringLiteral("graphId")] = QString();
+	catalog.registerNode(makeEmitterNode(
+		QStringLiteral("core.func.call"),
+		QStringLiteral("Call Function"),
+		QStringLiteral("Functions"),
+		kColorMath,
+		false,
+		false,
+		{},
+		callProps,
+		QStringLiteral("Invokes a user-defined Blueprint function defined on this component.")));
+}
+
 } // namespace
 
 void registerCoreNodes(NodeCatalog &catalog)
@@ -811,6 +851,7 @@ void registerCoreNodes(NodeCatalog &catalog)
 	registerEventNodes(catalog);
 	registerFlowNodes(catalog);
 	registerVariableNodes(catalog);
+	registerFunctionNodes(catalog);
 	registerMathAndVectorNodes(catalog);
 	registerLogicAndStringNodes(catalog);
 	registerUnigineNodes(catalog);

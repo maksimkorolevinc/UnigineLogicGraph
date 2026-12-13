@@ -78,6 +78,35 @@ QString firstExecOutPinId(const std::vector<Core::PinDescriptor> &pins)
 	return {};
 }
 
+QString makeLocalPinVarName(quint64 nodeId, const QString &pinId)
+{
+	QString safePin = pinId;
+	safePin.replace(QRegularExpression(QStringLiteral("[^A-Za-z0-9_]")), QStringLiteral("_"));
+	return QStringLiteral("_n%1_%2").arg(nodeId).arg(safePin);
+}
+
+QString sanitizeAccessModifier(const QString &raw)
+{
+	const QString trimmed = raw.trimmed().toLower();
+	if (trimmed == QStringLiteral("public") || trimmed == QStringLiteral("protected"))
+		return trimmed;
+	return QStringLiteral("private");
+}
+
+bool isNodeInstancePure(
+	const Core::BlueprintDocument &doc,
+	const Core::NodeInstance &node,
+	const Core::NodeDescriptor &desc)
+{
+	if (node.descriptorId == QStringLiteral("core.func.call"))
+	{
+		const QString ref = node.properties.value(QStringLiteral("graphId")).toString();
+		if (const Core::FunctionGraph *target = doc.findGraph(ref))
+			return target->isPure;
+	}
+	return desc.isPure;
+}
+
 class CompilerSession final : public CSharpEmitContext
 {
 public:
@@ -113,7 +142,7 @@ public:
 		if (!node)
 			return QStringLiteral("default");
 
-		const auto pins = m_doc.resolveNodePins(*node, m_catalog);
+		const auto pins = m_doc.resolveNodePins(*node, m_catalog, &m_graph);
 		const Core::PinDescriptor *inPin = findResolvedPin(pins, pinId, Core::PinDirection::In);
 		if (!inPin)
 			return QStringLiteral("default");
@@ -138,7 +167,7 @@ public:
 		if (!srcNode)
 			return QStringLiteral("default");
 
-		const auto srcPins = m_doc.resolveNodePins(*srcNode, m_catalog);
+		const auto srcPins = m_doc.resolveNodePins(*srcNode, m_catalog, &m_graph);
 		const Core::PinDescriptor *outPin = findResolvedPin(srcPins, w->fromPinId, Core::PinDirection::Out);
 		const QString rawExpr = resolveOutput(w->fromNodeId, w->fromPinId);
 		if (!outPin)
@@ -265,6 +294,14 @@ public:
 
 			if (desc->binding.kind == QStringLiteral("emitter"))
 			{
+				if (isNodeInstancePure(m_doc, *node, *desc))
+				{
+					addDiagnostic(
+						DiagnosticSeverity::Error,
+						curId,
+						QStringLiteral("Pure node '%1' cannot be executed in an exec flow.").arg(desc->title));
+					break;
+				}
 				const auto *fn = m_emitters.findExecEmitter(desc->id);
 				if (!fn)
 				{
@@ -280,7 +317,7 @@ public:
 				if (!continueLinear)
 					break;
 
-				const auto pins = m_doc.resolveNodePins(*node, m_catalog);
+				const auto pins = m_doc.resolveNodePins(*node, m_catalog, &m_graph);
 				const QString nextOutPin = firstExecOutPinId(pins);
 				const auto [nextId, nextPin] = nextExecTarget(curId, nextOutPin);
 				curId = nextId;
@@ -289,7 +326,7 @@ public:
 			else if (desc->binding.kind == QStringLiteral("stmt"))
 			{
 				emitStatementNode(*node, *desc);
-				const auto pins = m_doc.resolveNodePins(*node, m_catalog);
+				const auto pins = m_doc.resolveNodePins(*node, m_catalog, &m_graph);
 				const QString nextOutPin = firstExecOutPinId(pins);
 				const auto [nextId, nextPin] = nextExecTarget(curId, nextOutPin);
 				curId = nextId;
@@ -316,7 +353,7 @@ public:
 
 	void addDiagnostic(DiagnosticSeverity severity, quint64 nodeId, const QString &message, const QString &pinId = {}) override
 	{
-		m_diagnostics.push_back(CompileDiagnostic{severity, nodeId, pinId, message});
+		m_diagnostics.push_back(CompileDiagnostic{severity, nodeId, pinId, message, m_graph.id});
 	}
 
 	void setIndentLevel(int indent) { m_indentLevel = indent; }
@@ -384,7 +421,7 @@ private:
 			return QStringLiteral("default");
 		}
 
-		if (!desc->isPure)
+		if (!isNodeInstancePure(m_doc, *node, *desc))
 		{
 			addDiagnostic(
 				DiagnosticSeverity::Error,
@@ -447,15 +484,14 @@ private:
 		if (expr.isEmpty())
 			return QStringLiteral("default");
 
-		// Hoist pure node results with multiple consumers into a local variable (skip simple Get Variable)
-		if (desc->id != QStringLiteral("core.var.get"))
+		// Hoist pure node results with multiple consumers into a local variable (skip simple Get Variable and Function Entry)
+		if (desc->id != QStringLiteral("core.var.get") &&
+			desc->id != QStringLiteral("core.func.entry"))
 		{
 			const size_t consumerCount = m_graph.outgoingWires(nodeId, outPinId).size();
 			if (consumerCount > 1)
 			{
-				QString safePin = outPinId;
-				safePin.replace(QRegularExpression(QStringLiteral("[^A-Za-z0-9_]")), QStringLiteral("_"));
-				const QString varName = QStringLiteral("_n%1_%2").arg(nodeId).arg(safePin);
+				const QString varName = makeLocalPinVarName(nodeId, outPinId);
 				addLine(QStringLiteral("var %1 = %2;").arg(varName, expr));
 				m_scopes.back().hoistedPureVars.insert(makePinKey(nodeId, outPinId), varName);
 				return varName;
@@ -498,9 +534,7 @@ private:
 			const QString pinId = outIt.next().captured(1);
 			if (!outVarNames.contains(pinId))
 			{
-				QString safePin = pinId;
-				safePin.replace(QRegularExpression(QStringLiteral("[^A-Za-z0-9_]")), QStringLiteral("_"));
-				const QString varName = QStringLiteral("_n%1_%2").arg(node.id).arg(safePin);
+				const QString varName = makeLocalPinVarName(node.id, pinId);
 				outVarNames.insert(pinId, varName);
 				setScopedOutput(node.id, pinId, varName);
 			}
@@ -538,7 +572,7 @@ private:
 			const Core::NodeInstance *node = m_graph.findNode(u);
 			if (!node)
 				continue;
-			const auto pins = m_doc.resolveNodePins(*node, m_catalog);
+			const auto pins = m_doc.resolveNodePins(*node, m_catalog, &m_graph);
 			for (const Core::PinDescriptor &p : pins)
 			{
 				if (p.direction != Core::PinDirection::Out || p.kind != Core::PinKind::Exec)
@@ -840,6 +874,119 @@ void registerDefaultCSharpEmitters(CSharpNodeEmitterRegistry &registry)
 			const QString b = ctx.resolveInput(node.id, QStringLiteral("b"));
 			return QStringLiteral("(%1 %2 %3)").arg(a, op, b);
 		});
+
+	// Function Entry (exec passthrough; input pins are prebound per function scope)
+	registry.registerExecEmitter(
+		QStringLiteral("core.func.entry"),
+		[](CSharpEmitContext &, const Core::NodeInstance &, const Core::NodeDescriptor &, const QString &, quint64, bool &outContinue) {
+			outContinue = true;
+			return true;
+		});
+
+	// Function Return
+	registry.registerExecEmitter(
+		QStringLiteral("core.func.return"),
+		[](CSharpEmitContext &ctx, const Core::NodeInstance &node, const Core::NodeDescriptor &, const QString &, quint64, bool &outContinue) {
+			const Core::FunctionGraph &g = ctx.graph();
+			if (g.isEventGraph || g.outputs.empty())
+			{
+				ctx.addLine(QStringLiteral("return;"));
+			}
+			else if (g.outputs.size() == 1)
+			{
+				const QString valExpr = ctx.resolveInput(node.id, g.outputs[0].id);
+				ctx.addLine(QStringLiteral("return %1;").arg(valExpr));
+			}
+			else
+			{
+				for (const Core::FunctionParam &p : g.outputs)
+				{
+					const QString valExpr = ctx.resolveInput(node.id, p.id);
+					ctx.addLine(QStringLiteral("%1 = %2;").arg(p.name, valExpr));
+				}
+				ctx.addLine(QStringLiteral("return;"));
+			}
+			outContinue = false;
+			return true;
+		});
+
+	// Call Function (Impure exec statement)
+	registry.registerExecEmitter(
+		QStringLiteral("core.func.call"),
+		[](CSharpEmitContext &ctx, const Core::NodeInstance &node, const Core::NodeDescriptor &, const QString &, quint64, bool &outContinue) {
+			const QString targetRef = node.properties.value(QStringLiteral("graphId")).toString();
+			const Core::FunctionGraph *target = ctx.document().findGraph(targetRef);
+			if (!target || target->isEventGraph)
+			{
+				ctx.addDiagnostic(
+					DiagnosticSeverity::Error,
+					node.id,
+					QStringLiteral("Call Function references missing function '%1'").arg(targetRef));
+				outContinue = false;
+				return false;
+			}
+
+			QStringList args;
+			for (const Core::FunctionParam &p : target->inputs)
+				args << ctx.resolveInput(node.id, p.id);
+
+			if (target->outputs.empty())
+			{
+				ctx.addLine(QStringLiteral("%1(%2);").arg(target->name, args.join(QStringLiteral(", "))));
+			}
+			else if (target->outputs.size() == 1)
+			{
+				const Core::FunctionParam &outP = target->outputs[0];
+				const QString callExpr = QStringLiteral("%1(%2)").arg(target->name, args.join(QStringLiteral(", ")));
+				if (ctx.graph().outgoingWires(node.id, outP.id).empty())
+				{
+					ctx.addLine(callExpr + QLatin1Char(';'));
+				}
+				else
+				{
+					const Core::TypeDescriptor *td = ctx.types().findType(outP.typeId);
+					const QString csType = td ? td->csharpType : QStringLiteral("var");
+					const QString varName = makeLocalPinVarName(node.id, outP.id);
+					ctx.addLine(QStringLiteral("%1 %2 = %3;").arg(csType, varName, callExpr));
+					ctx.setScopedOutput(node.id, outP.id, varName);
+				}
+			}
+			else
+			{
+				for (const Core::FunctionParam &outP : target->outputs)
+				{
+					const Core::TypeDescriptor *td = ctx.types().findType(outP.typeId);
+					const QString csType = td ? td->csharpType : QStringLiteral("object");
+					const QString varName = makeLocalPinVarName(node.id, outP.id);
+					args << QStringLiteral("out %1 %2").arg(csType, varName);
+					ctx.setScopedOutput(node.id, outP.id, varName);
+				}
+				ctx.addLine(QStringLiteral("%1(%2);").arg(target->name, args.join(QStringLiteral(", "))));
+			}
+
+			outContinue = true;
+			return true;
+		});
+
+	// Call Function (Pure expression)
+	registry.registerPureEmitter(
+		QStringLiteral("core.func.call"),
+		[](CSharpEmitContext &ctx, const Core::NodeInstance &node, const Core::NodeDescriptor &, const QString &) -> QString {
+			const QString targetRef = node.properties.value(QStringLiteral("graphId")).toString();
+			const Core::FunctionGraph *target = ctx.document().findGraph(targetRef);
+			if (!target || target->isEventGraph)
+			{
+				ctx.addDiagnostic(
+					DiagnosticSeverity::Error,
+					node.id,
+					QStringLiteral("Pure Call Function references missing function '%1'").arg(targetRef));
+				return QStringLiteral("default");
+			}
+			QStringList args;
+			for (const Core::FunctionParam &p : target->inputs)
+				args << ctx.resolveInput(node.id, p.id);
+			return QStringLiteral("%1(%2)").arg(target->name, args.join(QStringLiteral(", ")));
+		});
 }
 
 CSharpComponentBackend::CSharpComponentBackend(CSharpNodeEmitterRegistry emitters)
@@ -901,9 +1048,91 @@ CompileResult CSharpComponentBackend::compile(
 
 	QStringList extraUsings;
 	QSet<QString> seenUsings = {QStringLiteral("System"), QStringLiteral("Unigine")};
+	QSet<QString> seenMethodNames;
 
 	for (const Core::FunctionGraph &graph : doc.graphs)
 	{
+		if (!graph.isEventGraph)
+		{
+			if (!isValidCSharpIdentifier(graph.name))
+			{
+				res.diagnostics.push_back(CompileDiagnostic{
+					DiagnosticSeverity::Error,
+					0,
+					{},
+					QStringLiteral("Invalid function name '%1'").arg(graph.name),
+					graph.id
+				});
+			}
+			else if (seenMethodNames.contains(graph.name))
+			{
+				res.diagnostics.push_back(CompileDiagnostic{
+					DiagnosticSeverity::Error,
+					0,
+					{},
+					QStringLiteral("Duplicate function/method name '%1'").arg(graph.name),
+					graph.id
+				});
+			}
+			seenMethodNames.insert(graph.name);
+
+			QSet<QString> seenParamNames;
+			auto validateParams = [&](const std::vector<Core::FunctionParam> &params, const char *dirLabel) {
+				for (const Core::FunctionParam &p : params)
+				{
+					if (!isValidCSharpIdentifier(p.name))
+					{
+						res.diagnostics.push_back(CompileDiagnostic{
+							DiagnosticSeverity::Error,
+							0,
+							{},
+							QStringLiteral("Function '%1' has invalid %2 parameter name '%3'")
+								.arg(graph.name, QString::fromLatin1(dirLabel), p.name),
+							graph.id
+						});
+					}
+					if (seenParamNames.contains(p.name))
+					{
+						res.diagnostics.push_back(CompileDiagnostic{
+							DiagnosticSeverity::Error,
+							0,
+							{},
+							QStringLiteral("Function '%1' has duplicate parameter name '%2'")
+								.arg(graph.name, p.name),
+							graph.id
+						});
+					}
+					seenParamNames.insert(p.name);
+					if (!types.findType(p.typeId))
+					{
+						res.diagnostics.push_back(CompileDiagnostic{
+							DiagnosticSeverity::Error,
+							0,
+							{},
+							QStringLiteral("Function '%1' parameter '%2' uses unknown type '%3'")
+								.arg(graph.name, p.name, p.typeId),
+							graph.id
+						});
+					}
+				}
+			};
+			validateParams(graph.inputs, "input");
+			validateParams(graph.outputs, "output");
+
+			if (graph.isPure && graph.outputs.size() != 1)
+			{
+				res.diagnostics.push_back(CompileDiagnostic{
+					DiagnosticSeverity::Error,
+					0,
+					{},
+					QStringLiteral("Pure function '%1' must have exactly 1 output parameter (currently has %2)")
+						.arg(graph.name)
+						.arg(graph.outputs.size()),
+					graph.id
+				});
+			}
+		}
+
 		for (const Core::NodeInstance &node : graph.nodes)
 		{
 			const Core::NodeDescriptor *desc = catalog.findNode(node.descriptorId);
@@ -913,7 +1142,8 @@ CompileResult CSharpComponentBackend::compile(
 					DiagnosticSeverity::Error,
 					node.id,
 					{},
-					QStringLiteral("Unknown node descriptor '%1'").arg(node.descriptorId)
+					QStringLiteral("Unknown node descriptor '%1'").arg(node.descriptorId),
+					graph.id
 				});
 				continue;
 			}
@@ -935,7 +1165,33 @@ CompileResult CSharpComponentBackend::compile(
 						DiagnosticSeverity::Error,
 						node.id,
 						{},
-						QStringLiteral("Variable node references missing variable '%1'").arg(varRef)
+						QStringLiteral("Variable node references missing variable '%1'").arg(varRef),
+						graph.id
+					});
+				}
+			}
+			else if (node.descriptorId == QStringLiteral("core.func.call"))
+			{
+				const QString targetRef = node.properties.value(QStringLiteral("graphId")).toString();
+				const Core::FunctionGraph *target = doc.findGraph(targetRef);
+				if (!target || target->isEventGraph)
+				{
+					res.diagnostics.push_back(CompileDiagnostic{
+						DiagnosticSeverity::Error,
+						node.id,
+						{},
+						QStringLiteral("Call Function references missing function '%1'").arg(targetRef),
+						graph.id
+					});
+				}
+				else if (target->isPure && target->outputs.size() != 1)
+				{
+					res.diagnostics.push_back(CompileDiagnostic{
+						DiagnosticSeverity::Error,
+						node.id,
+						{},
+						QStringLiteral("Pure call to '%1' requires exactly 1 output parameter").arg(target->name),
+						graph.id
 					});
 				}
 			}
@@ -951,13 +1207,14 @@ CompileResult CSharpComponentBackend::compile(
 					DiagnosticSeverity::Error,
 					fromNode ? w.toNodeId : w.fromNodeId,
 					{},
-					QStringLiteral("Wire #%1 references missing node").arg(w.id)
+					QStringLiteral("Wire #%1 references missing node").arg(w.id),
+					graph.id
 				});
 				continue;
 			}
 
-			const auto fromPins = doc.resolveNodePins(*fromNode, catalog);
-			const auto toPins = doc.resolveNodePins(*toNode, catalog);
+			const auto fromPins = doc.resolveNodePins(*fromNode, catalog, &graph);
+			const auto toPins = doc.resolveNodePins(*toNode, catalog, &graph);
 			const Core::PinDescriptor *fromPin = findResolvedPin(fromPins, w.fromPinId, Core::PinDirection::Out);
 			const Core::PinDescriptor *toPin = findResolvedPin(toPins, w.toPinId, Core::PinDirection::In);
 
@@ -969,7 +1226,8 @@ CompileResult CSharpComponentBackend::compile(
 					!fromPin ? w.fromPinId : w.toPinId,
 					QStringLiteral("Wire #%1 references missing pin '%2' -> '%3'")
 						.arg(w.id)
-						.arg(w.fromPinId, w.toPinId)
+						.arg(w.fromPinId, w.toPinId),
+					graph.id
 				});
 				continue;
 			}
@@ -981,7 +1239,8 @@ CompileResult CSharpComponentBackend::compile(
 					w.toNodeId,
 					w.toPinId,
 					QStringLiteral("Incompatible pin types '%1' -> '%2'")
-						.arg(fromPin->typeId, toPin->typeId)
+						.arg(fromPin->typeId, toPin->typeId),
+					graph.id
 				});
 			}
 		}
@@ -999,54 +1258,165 @@ CompileResult CSharpComponentBackend::compile(
 		return res;
 	}
 
-	// Emit methods per entry point across graphs
+	// Emit methods per entry point and user-defined functions across graphs
 	std::vector<std::pair<QString, QString>> extraFields;
 	QSet<QString> emittedFieldKeys;
 	std::vector<QStringList> methodBlocks;
 	const int classMemberIndent = doc.namespaceName.isEmpty() ? 1 : 2;
+	const QString methodBodyIndent(classMemberIndent + 1, QLatin1Char('\t'));
 
 	for (const Core::FunctionGraph &graph : doc.graphs)
 	{
-		std::vector<const Core::NodeInstance *> entries;
-		for (const Core::NodeInstance &node : graph.nodes)
+		if (graph.isEventGraph)
 		{
-			const Core::NodeDescriptor *desc = catalog.findNode(node.descriptorId);
-			if (desc && desc->isEntryPoint)
-				entries.push_back(&node);
-		}
-		std::sort(entries.begin(), entries.end(), [](const auto *a, const auto *b) {
-			return a->id < b->id;
-		});
+			std::vector<const Core::NodeInstance *> entries;
+			for (const Core::NodeInstance &node : graph.nodes)
+			{
+				const Core::NodeDescriptor *desc = catalog.findNode(node.descriptorId);
+				if (desc && desc->isEntryPoint)
+					entries.push_back(&node);
+			}
+			std::sort(entries.begin(), entries.end(), [](const auto *a, const auto *b) {
+				return a->id < b->id;
+			});
 
-		for (const Core::NodeInstance *entry : entries)
+			for (const Core::NodeInstance *entry : entries)
+			{
+				const Core::NodeDescriptor *desc = catalog.findNode(entry->descriptorId);
+				QString methodName = entry->properties.value(QStringLiteral("methodName")).toString(
+					desc->defaultProperties.value(QStringLiteral("methodName")).toString());
+				if (!isValidCSharpIdentifier(methodName))
+				{
+					res.diagnostics.push_back(CompileDiagnostic{
+						DiagnosticSeverity::Error,
+						entry->id,
+						{},
+						QStringLiteral("Invalid entry method name '%1'").arg(methodName),
+						graph.id
+					});
+					continue;
+				}
+				if (seenMethodNames.contains(methodName))
+				{
+					res.diagnostics.push_back(CompileDiagnostic{
+						DiagnosticSeverity::Error,
+						entry->id,
+						{},
+						QStringLiteral("Event method '%1' collides with function of the same name").arg(methodName),
+						graph.id
+					});
+					continue;
+				}
+				const QString params = entry->properties.value(QStringLiteral("params")).toString(
+					desc->defaultProperties.value(QStringLiteral("params")).toString());
+
+				CompilerSession session(doc, graph, types, catalog, m_emitters, res.diagnostics, extraFields, emittedFieldKeys);
+				session.setIndentLevel(classMemberIndent);
+				session.openBlock(QStringLiteral("private void %1(%2)").arg(methodName, params));
+
+				const auto pins = doc.resolveNodePins(*entry, catalog, &graph);
+				const QString outExec = firstExecOutPinId(pins);
+				session.emitFromExecPin(entry->id, outExec);
+
+				session.closeBlock();
+				methodBlocks.push_back(session.lines());
+			}
+			continue;
+		}
+
+		// User-defined function graph
+		const QString access = sanitizeAccessModifier(graph.accessModifier);
+		QString retType = QStringLiteral("void");
+		if (graph.outputs.size() == 1)
 		{
-			const Core::NodeDescriptor *desc = catalog.findNode(entry->descriptorId);
-			QString methodName = entry->properties.value(QStringLiteral("methodName")).toString(
-				desc->defaultProperties.value(QStringLiteral("methodName")).toString());
-			if (!isValidCSharpIdentifier(methodName))
+			const Core::TypeDescriptor *td = types.findType(graph.outputs[0].typeId);
+			retType = td ? td->csharpType : QStringLiteral("object");
+		}
+
+		QStringList paramDecls;
+		for (const Core::FunctionParam &p : graph.inputs)
+		{
+			const Core::TypeDescriptor *td = types.findType(p.typeId);
+			const QString csType = td ? td->csharpType : QStringLiteral("object");
+			paramDecls << QStringLiteral("%1 %2").arg(csType, p.name);
+		}
+		if (graph.outputs.size() >= 2)
+		{
+			for (const Core::FunctionParam &p : graph.outputs)
+			{
+				const Core::TypeDescriptor *td = types.findType(p.typeId);
+				const QString csType = td ? td->csharpType : QStringLiteral("object");
+				paramDecls << QStringLiteral("out %1 %2").arg(csType, p.name);
+			}
+		}
+
+		CompilerSession session(doc, graph, types, catalog, m_emitters, res.diagnostics, extraFields, emittedFieldKeys);
+		session.setIndentLevel(classMemberIndent);
+		session.openBlock(QStringLiteral("%1 %2 %3(%4)").arg(access, retType, graph.name, paramDecls.join(QStringLiteral(", "))));
+
+		const Core::NodeInstance *entryNode = nullptr;
+		const Core::NodeInstance *returnNode = nullptr;
+		for (const Core::NodeInstance &n : graph.nodes)
+		{
+			if (n.descriptorId == QStringLiteral("core.func.entry"))
+			{
+				if (!entryNode)
+					entryNode = &n;
+				for (const Core::FunctionParam &p : graph.inputs)
+					session.setScopedOutput(n.id, p.id, p.name);
+			}
+			else if (n.descriptorId == QStringLiteral("core.func.return") && !returnNode)
+			{
+				returnNode = &n;
+			}
+		}
+
+		if (graph.outputs.size() >= 2)
+		{
+			for (const Core::FunctionParam &p : graph.outputs)
+				session.addLine(QStringLiteral("%1 = default;").arg(p.name));
+		}
+
+		if (graph.isPure)
+		{
+			if (!returnNode)
 			{
 				res.diagnostics.push_back(CompileDiagnostic{
 					DiagnosticSeverity::Error,
-					entry->id,
+					0,
 					{},
-					QStringLiteral("Invalid entry method name '%1'").arg(methodName)
+					QStringLiteral("Pure function '%1' is missing a Return node").arg(graph.name),
+					graph.id
 				});
-				continue;
 			}
-			const QString params = entry->properties.value(QStringLiteral("params")).toString(
-				desc->defaultProperties.value(QStringLiteral("params")).toString());
-
-			CompilerSession session(doc, graph, types, catalog, m_emitters, res.diagnostics, extraFields, emittedFieldKeys);
-			session.setIndentLevel(classMemberIndent);
-			session.openBlock(QStringLiteral("private void %1(%2)").arg(methodName, params));
-
-			const auto pins = doc.resolveNodePins(*entry, catalog);
-			const QString outExec = firstExecOutPinId(pins);
-			session.emitFromExecPin(entry->id, outExec);
-
-			session.closeBlock();
-			methodBlocks.push_back(session.lines());
+			else if (graph.outputs.size() == 1)
+			{
+				const QString expr = session.resolveInput(returnNode->id, graph.outputs[0].id);
+				session.addLine(QStringLiteral("return %1;").arg(expr));
+			}
 		}
+		else
+		{
+			if (entryNode)
+			{
+				const auto pins = doc.resolveNodePins(*entryNode, catalog, &graph);
+				const QString outExec = firstExecOutPinId(pins);
+				session.emitFromExecPin(entryNode->id, outExec);
+			}
+
+			if (graph.outputs.size() == 1)
+			{
+				const QStringList &lines = session.lines();
+				const bool endsWithTopReturn = !lines.isEmpty() &&
+					(lines.back() == (methodBodyIndent + QStringLiteral("return;")) ||
+					 lines.back().startsWith(methodBodyIndent + QStringLiteral("return ")));
+				if (!endsWithTopReturn)
+					session.addLine(QStringLiteral("return default;"));
+			}
+		}
+
+		session.closeBlock();
+		methodBlocks.push_back(session.lines());
 	}
 
 	if (hasErrors())

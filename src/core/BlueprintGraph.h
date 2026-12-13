@@ -54,12 +54,24 @@ struct CommentBox
 	QString colorHex = QStringLiteral("#3B4252");
 };
 
+struct FunctionParam
+{
+	QString id;
+	QString name;
+	TypeId typeId;
+	QJsonValue defaultValue;
+};
+
 class FunctionGraph
 {
 public:
 	QString id;
 	QString name;
 	bool isEventGraph = true;
+	bool isPure = false;
+	QString accessModifier = QStringLiteral("private");
+	std::vector<FunctionParam> inputs;
+	std::vector<FunctionParam> outputs;
 	std::vector<NodeInstance> nodes;
 	std::vector<Wire> wires;
 	std::vector<CommentBox> comments;
@@ -100,8 +112,13 @@ public:
 	const VariableDecl *findVariable(const QString &varIdOrName) const;
 	FunctionGraph &eventGraph();
 	const FunctionGraph &eventGraph() const;
+	FunctionGraph *findGraph(const QString &graphIdOrName);
+	const FunctionGraph *findGraph(const QString &graphIdOrName) const;
 
-	std::vector<PinDescriptor> resolveNodePins(const NodeInstance &node, const NodeCatalog &catalog) const;
+	std::vector<PinDescriptor> resolveNodePins(
+		const NodeInstance &node,
+		const NodeCatalog &catalog,
+		const FunctionGraph *owningGraph = nullptr) const;
 
 	QJsonObject toJson() const;
 	static std::optional<BlueprintDocument> fromJson(const QJsonObject &json, QString *errorOut = nullptr);

@@ -367,6 +367,117 @@ QString testApiCatalogLoadAndCompile(const QString &catalogPath)
 	return res.generatedCode;
 }
 
+QString testUserFunctionsAndCalls()
+{
+	const TypeRegistry types = TypeRegistry::createDefault();
+	NodeCatalog catalog;
+	registerCoreNodes(catalog);
+
+	BlueprintDocument doc;
+	doc.className = QStringLiteral("SampleFunctionsBlueprint");
+	doc.variables = {
+		{QStringLiteral("var_step"), QStringLiteral("stepSize"), QStringLiteral("core.float"), 2.5, true, QStringLiteral("Move"), QString()}
+	};
+
+	// 1. Pure single-output function: ComputeScaled(speed: float, axis: Vec3) -> (delta: Vec3)
+	FunctionGraph pureFn;
+	pureFn.id = QStringLiteral("fn_compute");
+	pureFn.name = QStringLiteral("ComputeScaled");
+	pureFn.isEventGraph = false;
+	pureFn.isPure = true;
+	pureFn.accessModifier = QStringLiteral("private");
+	pureFn.inputs = {
+		{QStringLiteral("in_speed"), QStringLiteral("moveSpeed"), QStringLiteral("core.float"), 1.0},
+		{QStringLiteral("in_axis"), QStringLiteral("axis"), QStringLiteral("unigine.vec3"), QJsonArray{0.0, 1.0, 0.0}}
+	};
+	pureFn.outputs = {
+		{QStringLiteral("out_delta"), QStringLiteral("delta"), QStringLiteral("unigine.vec3"), QJsonValue()}
+	};
+	const quint64 pEntry = pureFn.addNode(QStringLiteral("core.func.entry"));
+	const quint64 pScale = pureFn.addNode(QStringLiteral("core.vec3.scale"));
+	const quint64 pRet = pureFn.addNode(QStringLiteral("core.func.return"));
+	pureFn.addWire(pEntry, QStringLiteral("in_axis"), pScale, QStringLiteral("vec"));
+	pureFn.addWire(pEntry, QStringLiteral("in_speed"), pScale, QStringLiteral("scale"));
+	pureFn.addWire(pScale, QStringLiteral("result"), pRet, QStringLiteral("out_delta"));
+
+	// 2. Impure multi-output function (uses C# out params): SplitAndLog(val: int) -> (doubled: int, label: string)
+	FunctionGraph impureFn;
+	impureFn.id = QStringLiteral("fn_split");
+	impureFn.name = QStringLiteral("SplitAndLog");
+	impureFn.isEventGraph = false;
+	impureFn.isPure = false;
+	impureFn.accessModifier = QStringLiteral("public");
+	impureFn.inputs = {
+		{QStringLiteral("in_val"), QStringLiteral("val"), QStringLiteral("core.int"), 3}
+	};
+	impureFn.outputs = {
+		{QStringLiteral("out_dbl"), QStringLiteral("doubled"), QStringLiteral("core.int"), 0},
+		{QStringLiteral("out_lbl"), QStringLiteral("label"), QStringLiteral("core.string"), QString()}
+	};
+	const quint64 iEntry = impureFn.addNode(QStringLiteral("core.func.entry"));
+	const quint64 iMul = impureFn.addNode(QStringLiteral("core.math.mul_int"));
+	if (auto *mul = impureFn.findNode(iMul))
+		mul->pinDefaultValues.insert(QStringLiteral("b"), 2);
+	const quint64 iConcat = impureFn.addNode(QStringLiteral("core.string.concat"));
+	if (auto *cat = impureFn.findNode(iConcat))
+	{
+		cat->pinDefaultValues.insert(QStringLiteral("a"), QStringLiteral("Val="));
+		cat->pinDefaultValues.insert(QStringLiteral("separator"), QStringLiteral(""));
+	}
+	const quint64 iLog = impureFn.addNode(QStringLiteral("unigine.debug.log_message"));
+	const quint64 iRet = impureFn.addNode(QStringLiteral("core.func.return"));
+	impureFn.addWire(iEntry, QStringLiteral("exec"), iLog, QStringLiteral("exec"));
+	impureFn.addWire(iEntry, QStringLiteral("in_val"), iMul, QStringLiteral("a"));
+	impureFn.addWire(iEntry, QStringLiteral("in_val"), iConcat, QStringLiteral("b"));
+	impureFn.addWire(iConcat, QStringLiteral("result"), iLog, QStringLiteral("message"));
+	impureFn.addWire(iLog, QStringLiteral("exec"), iRet, QStringLiteral("exec"));
+	impureFn.addWire(iMul, QStringLiteral("result"), iRet, QStringLiteral("out_dbl"));
+	impureFn.addWire(iConcat, QStringLiteral("result"), iRet, QStringLiteral("out_lbl"));
+
+	doc.graphs.push_back(std::move(pureFn));
+	doc.graphs.push_back(std::move(impureFn));
+
+	// EventGraph calls both functions
+	FunctionGraph &eg = doc.eventGraph();
+	const quint64 nUpdate = eg.addNode(QStringLiteral("core.event.update"));
+	const quint64 nGetStep = eg.addNode(QStringLiteral("core.var.get"), {}, {{QStringLiteral("variableId"), QStringLiteral("var_step")}});
+	const quint64 nCallPure = eg.addNode(QStringLiteral("core.func.call"), {}, {{QStringLiteral("graphId"), QStringLiteral("fn_compute")}});
+	const quint64 nCallImpure = eg.addNode(QStringLiteral("core.func.call"), {}, {{QStringLiteral("graphId"), QStringLiteral("fn_split")}});
+	if (auto *ci = eg.findNode(nCallImpure))
+		ci->pinDefaultValues.insert(QStringLiteral("in_val"), 7);
+	const quint64 nTranslate = eg.addNode(QStringLiteral("unigine.node.world_translate"));
+	const quint64 nLogOut = eg.addNode(QStringLiteral("unigine.debug.log_message"));
+
+	eg.addWire(nUpdate, QStringLiteral("exec"), nCallImpure, QStringLiteral("exec"));
+	eg.addWire(nCallImpure, QStringLiteral("exec"), nTranslate, QStringLiteral("exec"));
+	eg.addWire(nGetStep, QStringLiteral("value"), nCallPure, QStringLiteral("in_speed"));
+	eg.addWire(nCallPure, QStringLiteral("out_delta"), nTranslate, QStringLiteral("delta"));
+	eg.addWire(nTranslate, QStringLiteral("exec"), nLogOut, QStringLiteral("exec"));
+	eg.addWire(nCallImpure, QStringLiteral("out_lbl"), nLogOut, QStringLiteral("message"));
+
+	// Round-trip multi-graph JSON
+	QString parseErr;
+	const auto roundTrip = BlueprintDocument::fromJson(doc.toJson(), &parseErr);
+	LG_CHECK(roundTrip.has_value());
+	LG_CHECK(roundTrip->graphs.size() == 3);
+	LG_CHECK(roundTrip->findGraph(QStringLiteral("fn_compute"))->isPure);
+	LG_CHECK(roundTrip->findGraph(QStringLiteral("fn_split"))->outputs.size() == 2);
+
+	const CSharpComponentBackend backend;
+	const CompileResult res = backend.compile(*roundTrip, types, catalog);
+	if (!res.ok)
+	{
+		for (const CompileDiagnostic &d : res.diagnostics)
+			std::cerr << "Function CompileDiagnostic: " << d.message.toStdString() << "\n";
+	}
+	LG_CHECK(res.ok);
+	LG_CHECK(res.generatedCode.contains(QStringLiteral("private Vec3 ComputeScaled(float moveSpeed, Vec3 axis)")));
+	LG_CHECK(res.generatedCode.contains(QStringLiteral("public void SplitAndLog(int val, out int doubled, out string label)")));
+	LG_CHECK(res.generatedCode.contains(QStringLiteral("SplitAndLog(7, out int ")));
+	LG_CHECK(res.generatedCode.contains(QStringLiteral("ComputeScaled(stepSize, ")));
+	return res.generatedCode;
+}
+
 } // namespace
 
 int main(int argc, char *argv[])
@@ -374,6 +485,7 @@ int main(int argc, char *argv[])
 	QString emitPath;
 	QString catalogPath;
 	QString emitApiPath;
+	QString emitFuncPath;
 	for (int i = 1; i + 1 < argc; ++i)
 	{
 		const QString arg = QString::fromLocal8Bit(argv[i]);
@@ -383,6 +495,8 @@ int main(int argc, char *argv[])
 			catalogPath = QString::fromLocal8Bit(argv[i + 1]);
 		else if (arg == QStringLiteral("--emit-api-cs"))
 			emitApiPath = QString::fromLocal8Bit(argv[i + 1]);
+		else if (arg == QStringLiteral("--emit-func-cs"))
+			emitFuncPath = QString::fromLocal8Bit(argv[i + 1]);
 	}
 
 	auto writeTextFile = [](const QString &path, const QString &text) -> bool {
@@ -411,7 +525,11 @@ int main(int argc, char *argv[])
 		if (!emitPath.isEmpty() && !writeTextFile(emitPath, generatedCs))
 			return 2;
 
-		int passed = 5;
+		const QString funcCs = testUserFunctionsAndCalls();
+		if (!emitFuncPath.isEmpty() && !writeTextFile(emitFuncPath, funcCs))
+			return 2;
+
+		int passed = 6;
 		if (!catalogPath.isEmpty())
 		{
 			const QString apiCs = testApiCatalogLoadAndCompile(catalogPath);

@@ -30,7 +30,9 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QShortcut>
 #include <QSplitter>
+#include <QTabBar>
 #include <QTextStream>
 #include <QTimer>
 #include <QToolBar>
@@ -116,20 +118,44 @@ Core::BlueprintDocument buildDemoBlueprintDocument()
 	const quint64 nBranch = g.addNode(QStringLiteral("core.flow.branch"), QPointF(-140.0, 60.0));
 	const quint64 nGetActive = g.addNode(QStringLiteral("core.var.get"), QPointF(-420.0, 170.0), {{QStringLiteral("variableId"), QStringLiteral("var_active")}});
 	const quint64 nGetSpeed = g.addNode(QStringLiteral("core.var.get"), QPointF(-420.0, 260.0), {{QStringLiteral("variableId"), QStringLiteral("var_speed")}});
-	const quint64 nIfps = g.addNode(QStringLiteral("unigine.game.ifps"), QPointF(-420.0, 340.0));
-	const quint64 nMul = g.addNode(QStringLiteral("core.math.mul_float"), QPointF(-160.0, 290.0));
-	const quint64 nGetAxis = g.addNode(QStringLiteral("core.var.get"), QPointF(-160.0, 410.0), {{QStringLiteral("variableId"), QStringLiteral("var_axis")}});
-	const quint64 nScale = g.addNode(QStringLiteral("core.vec3.scale"), QPointF(110.0, 320.0));
-	const quint64 nTranslate = g.addNode(QStringLiteral("unigine.node.world_translate"), QPointF(380.0, 60.0));
+	const quint64 nGetAxis = g.addNode(QStringLiteral("core.var.get"), QPointF(-420.0, 350.0), {{QStringLiteral("variableId"), QStringLiteral("var_axis")}});
+	const quint64 nCallDelta = g.addNode(QStringLiteral("core.func.call"), QPointF(-80.0, 290.0), {{QStringLiteral("graphId"), QStringLiteral("func_compute_delta")}});
+	const quint64 nTranslate = g.addNode(QStringLiteral("unigine.node.world_translate"), QPointF(340.0, 60.0));
 
 	g.addWire(nUpdate, QStringLiteral("exec"), nBranch, QStringLiteral("exec"));
 	g.addWire(nGetActive, QStringLiteral("value"), nBranch, QStringLiteral("condition"));
 	g.addWire(nBranch, QStringLiteral("true"), nTranslate, QStringLiteral("exec"));
-	g.addWire(nGetSpeed, QStringLiteral("value"), nMul, QStringLiteral("a"));
-	g.addWire(nIfps, QStringLiteral("ifps"), nMul, QStringLiteral("b"));
-	g.addWire(nGetAxis, QStringLiteral("value"), nScale, QStringLiteral("vec"));
-	g.addWire(nMul, QStringLiteral("result"), nScale, QStringLiteral("scale"));
-	g.addWire(nScale, QStringLiteral("result"), nTranslate, QStringLiteral("delta"));
+	g.addWire(nGetSpeed, QStringLiteral("value"), nCallDelta, QStringLiteral("p_speed"));
+	g.addWire(nGetAxis, QStringLiteral("value"), nCallDelta, QStringLiteral("p_axis"));
+	g.addWire(nCallDelta, QStringLiteral("p_delta"), nTranslate, QStringLiteral("delta"));
+
+	// Pure helper function tab showcasing Phase 2 Blueprint Functions
+	Core::FunctionGraph fn;
+	fn.id = QStringLiteral("func_compute_delta");
+	fn.name = QStringLiteral("ComputeFrameDelta");
+	fn.isEventGraph = false;
+	fn.isPure = true;
+	fn.accessModifier = QStringLiteral("private");
+	fn.inputs = {
+		{QStringLiteral("p_speed"), QStringLiteral("moveSpeed"), QStringLiteral("core.float"), 1.0},
+		{QStringLiteral("p_axis"), QStringLiteral("axis"), QStringLiteral("unigine.vec3"), QJsonArray{0.0, 1.0, 0.0}}
+	};
+	fn.outputs = {
+		{QStringLiteral("p_delta"), QStringLiteral("delta"), QStringLiteral("unigine.vec3"), QJsonValue()}
+	};
+	const quint64 fnEntry = fn.addNode(QStringLiteral("core.func.entry"), QPointF(-320.0, 0.0));
+	const quint64 fnIfps = fn.addNode(QStringLiteral("unigine.game.ifps"), QPointF(-320.0, 120.0));
+	const quint64 fnMul = fn.addNode(QStringLiteral("core.math.mul_float"), QPointF(-60.0, 40.0));
+	const quint64 fnScale = fn.addNode(QStringLiteral("core.vec3.scale"), QPointF(180.0, 20.0));
+	const quint64 fnRet = fn.addNode(QStringLiteral("core.func.return"), QPointF(420.0, 20.0));
+
+	fn.addWire(fnEntry, QStringLiteral("p_speed"), fnMul, QStringLiteral("a"));
+	fn.addWire(fnIfps, QStringLiteral("ifps"), fnMul, QStringLiteral("b"));
+	fn.addWire(fnEntry, QStringLiteral("p_axis"), fnScale, QStringLiteral("vec"));
+	fn.addWire(fnMul, QStringLiteral("result"), fnScale, QStringLiteral("scale"));
+	fn.addWire(fnScale, QStringLiteral("result"), fnRet, QStringLiteral("p_delta"));
+
+	doc.graphs.push_back(std::move(fn));
 
 	return doc;
 }
@@ -164,7 +190,15 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	leftSplitter->setSizes({210, 480});
 	m_leftSidebar = leftSplitter;
 
-	// Center column: Graph View + Compile Output log
+	// Center column: Graph Tabs + Graph View + Compile Output log
+	m_graphTabs = new QTabBar(this);
+	m_graphTabs->setExpanding(false);
+	m_graphTabs->setDrawBase(false);
+	m_graphTabs->setStyleSheet(QStringLiteral(
+		"QTabBar { background: #1c2026; border-bottom: 1px solid #2b303a; }"
+		"QTabBar::tab { background: #232831; color: #aab4c4; padding: 5px 14px; border-right: 1px solid #2b303a; font-size: 11px; }"
+		"QTabBar::tab:selected { background: #2d3442; color: #f2f6ff; font-weight: 600; border-bottom: 2px solid #4ea8ff; }"));
+
 	auto *centerSplitter = new QSplitter(Qt::Vertical, this);
 	centerSplitter->setHandleWidth(2);
 	centerSplitter->addWidget(m_view);
@@ -173,11 +207,18 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	centerSplitter->setStretchFactor(1, 0);
 	centerSplitter->setSizes({620, 88});
 
+	auto *centerContainer = new QWidget(this);
+	auto *centerLayout = new QVBoxLayout(centerContainer);
+	centerLayout->setContentsMargins(0, 0, 0, 0);
+	centerLayout->setSpacing(0);
+	centerLayout->addWidget(m_graphTabs);
+	centerLayout->addWidget(centerSplitter, 1);
+
 	// Main horizontal layout: Left Sidebar | Graph Canvas | Details Inspector
 	auto *mainSplitter = new QSplitter(Qt::Horizontal, this);
 	mainSplitter->setHandleWidth(2);
 	mainSplitter->addWidget(m_leftSidebar);
-	mainSplitter->addWidget(centerSplitter);
+	mainSplitter->addWidget(centerContainer);
 	mainSplitter->addWidget(m_detailsPanel);
 	mainSplitter->setStretchFactor(0, 0);
 	mainSplitter->setStretchFactor(1, 1);
@@ -272,19 +313,27 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	connect(m_palette, &NodePaletteWidget::scriptDoubleClicked, this, &LogicGraphWindow::onScriptDoubleClicked);
 	connect(m_view, &LogicGraphView::nodeTypeDropped, this, &LogicGraphWindow::onNodeTypeDropped);
 	connect(m_view, &LogicGraphView::variableDropped, this, &LogicGraphWindow::onVariableDropped);
+	connect(m_view, &LogicGraphView::functionDropped, this, &LogicGraphWindow::onFunctionDropped);
 	connect(m_view, &LogicGraphView::draftConnectionDroppedOnCanvas, this, &LogicGraphWindow::onDraftConnectionDropped);
 	connect(m_view, &LogicGraphView::csharpFilesDropped, this, &LogicGraphWindow::onCSharpFilesDropped);
 	connect(m_view, &LogicGraphView::graphFileDropped, this, &LogicGraphWindow::onGraphFileDropped);
 
 	connect(m_myBlueprint, &Editor::MyBlueprintPanel::variableSelected, m_detailsPanel, &Editor::DetailsPanel::inspectVariable);
 	connect(m_myBlueprint, &Editor::MyBlueprintPanel::variableDoubleClicked, this, &LogicGraphWindow::onVariableDoubleClicked);
+	connect(m_myBlueprint, &Editor::MyBlueprintPanel::functionSelected, m_detailsPanel, &Editor::DetailsPanel::inspectFunction);
+	connect(m_myBlueprint, &Editor::MyBlueprintPanel::functionOpenRequested, this, &LogicGraphWindow::onSwitchActiveGraph);
 	connect(m_myBlueprint, &Editor::MyBlueprintPanel::classSettingsRequested, m_detailsPanel, &Editor::DetailsPanel::inspectClassSettings);
 	connect(m_compileOutput, &Editor::CompileOutputPanel::diagnosticActivated, this, &LogicGraphWindow::onDiagnosticActivated);
 
 	connect(m_scene, &QtNodes::BasicGraphicsScene::nodeSelected, m_detailsPanel, &Editor::DetailsPanel::inspectNode);
 	connect(m_scene, &QGraphicsScene::selectionChanged, this, [this]() {
-		if (m_scene && m_scene->selectedNodes().empty())
-			m_detailsPanel->inspectClassSettings();
+		if (m_scene && m_scene->selectedNodes().empty() && m_graphModel)
+		{
+			if (m_graphModel->activeGraph().isEventGraph)
+				m_detailsPanel->inspectClassSettings();
+			else
+				m_detailsPanel->inspectFunction(m_graphModel->activeGraphId());
+		}
 	});
 
 	connect(m_graphModel.get(), &QtNodes::AbstractGraphModel::nodeCreated, this, [this](QtNodes::NodeId) {
@@ -294,13 +343,39 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 		updateStatusBar();
 	});
 	connect(m_graphModel.get(), &Editor::BlueprintGraphModel::documentMetaChanged, this, &LogicGraphWindow::updateStatusBar);
+	connect(m_graphModel.get(), &Editor::BlueprintGraphModel::graphsChanged, this, &LogicGraphWindow::rebuildGraphTabs);
+	connect(m_graphModel.get(), &Editor::BlueprintGraphModel::activeGraphChanged, this, [this](const QString &) {
+		rebuildGraphTabs();
+		updateStatusBar();
+	});
+	connect(m_graphTabs, &QTabBar::currentChanged, this, [this](int index) {
+		if (index >= 0)
+			onSwitchActiveGraph(m_graphTabs->tabData(index).toString());
+	});
 
+	// Editor keyboard shortcuts
+	auto *saveSc = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_S), this, nullptr, nullptr, Qt::WidgetWithChildrenShortcut);
+	connect(saveSc, &QShortcut::activated, this, &LogicGraphWindow::onSaveGraph);
+	auto *saveAsSc = new QShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_S), this, nullptr, nullptr, Qt::WidgetWithChildrenShortcut);
+	connect(saveAsSc, &QShortcut::activated, this, &LogicGraphWindow::onSaveGraphAs);
+	auto *compileF7Sc = new QShortcut(QKeySequence(Qt::Key_F7), this, nullptr, nullptr, Qt::WidgetWithChildrenShortcut);
+	connect(compileF7Sc, &QShortcut::activated, this, &LogicGraphWindow::onCompileBlueprint);
+	auto *compileCtrlBSc = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_B), this, nullptr, nullptr, Qt::WidgetWithChildrenShortcut);
+	connect(compileCtrlBSc, &QShortcut::activated, this, &LogicGraphWindow::onCompileBlueprint);
+	auto *dupSc = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_D), m_view, nullptr, nullptr, Qt::WidgetWithChildrenShortcut);
+	connect(dupSc, &QShortcut::activated, this, &LogicGraphWindow::onDuplicateSelectedNodes);
+	auto *frameSc = new QShortcut(QKeySequence(Qt::Key_F), m_view, nullptr, nullptr, Qt::WidgetWithChildrenShortcut);
+	connect(frameSc, &QShortcut::activated, this, &LogicGraphWindow::onFrameSelectionOrFit);
+
+	rebuildGraphTabs();
 	updateStatusBar();
 	updateZoomLabel(m_view->getScale());
 }
 
 LogicGraphWindow::~LogicGraphWindow()
 {
+	if (m_graphTabs)
+		m_graphTabs->disconnect(this);
 	if (m_scene)
 	{
 		m_scene->blockSignals(true);
@@ -697,9 +772,165 @@ void LogicGraphWindow::onGraphFileDropped(const QString &filePath)
 	}
 }
 
-void LogicGraphWindow::onDiagnosticActivated(QtNodes::NodeId nodeId)
+void LogicGraphWindow::onFunctionDropped(const QString &graphId, const QPointF &scenePos)
 {
-	if (!m_scene || !m_view || !m_graphModel->nodeExists(nodeId))
+	if (!m_graphModel || graphId.isEmpty())
+		return;
+	const Core::FunctionGraph *fg = m_graphModel->document().findGraph(graphId);
+	if (!fg || fg->isEventGraph)
+		return;
+
+	QJsonObject props;
+	props[QStringLiteral("graphId")] = fg->id;
+	const QtNodes::NodeId nid = m_graphModel->addNodeWithProperties(QStringLiteral("core.func.call"), scenePos, props);
+	if (nid != QtNodes::InvalidNodeId)
+		m_detailsPanel->inspectNode(nid);
+	updateStatusBar();
+}
+
+void LogicGraphWindow::onSwitchActiveGraph(const QString &graphId)
+{
+	if (!m_graphModel || graphId.isEmpty())
+		return;
+	if (m_graphModel->activeGraphId() == graphId)
+		return;
+
+	if (m_scene)
+		m_scene->clearSelection();
+	if (m_graphModel->setActiveGraph(graphId))
+	{
+		if (m_graphModel->activeGraph().isEventGraph)
+			m_detailsPanel->inspectClassSettings();
+		else
+			m_detailsPanel->inspectFunction(graphId);
+		onFitView();
+		updateStatusBar();
+	}
+}
+
+void LogicGraphWindow::rebuildGraphTabs()
+{
+	if (!m_graphTabs || !m_graphModel)
+		return;
+
+	const bool blocked = m_graphTabs->blockSignals(true);
+	while (m_graphTabs->count() > 0)
+		m_graphTabs->removeTab(0);
+
+	const QString activeId = m_graphModel->activeGraphId();
+	int activeIdx = 0;
+	for (const Core::FunctionGraph &fg : m_graphModel->document().graphs)
+	{
+		QString label = fg.name;
+		if (!fg.isEventGraph && fg.isPure)
+			label += QStringLiteral(" (Pure)");
+		const int idx = m_graphTabs->addTab(label);
+		m_graphTabs->setTabData(idx, fg.id);
+		if (fg.id == activeId)
+			activeIdx = idx;
+	}
+	if (m_graphTabs->count() > 0)
+		m_graphTabs->setCurrentIndex(activeIdx);
+	m_graphTabs->blockSignals(blocked);
+}
+
+void LogicGraphWindow::onDuplicateSelectedNodes()
+{
+	if (!m_scene || !m_graphModel)
+		return;
+
+	const auto selected = m_scene->selectedNodes();
+	if (selected.empty())
+		return;
+
+	const Core::FunctionGraph &g = m_graphModel->activeGraph();
+	QHash<quint64, QtNodes::NodeId> oldToNew;
+	for (QtNodes::NodeGraphicsObject *ngo : selected)
+	{
+		if (!ngo)
+			continue;
+		const quint64 oldCoreId = static_cast<quint64>(ngo->nodeId());
+		const Core::NodeInstance *orig = g.findNode(oldCoreId);
+		if (!orig || orig->descriptorId == QStringLiteral("core.func.entry"))
+			continue;
+
+		const Core::NodeInstance origCopy = *orig;
+		const QPointF newPos = origCopy.position + QPointF(40.0, 40.0);
+		const QtNodes::NodeId newQtId = m_graphModel->addNodeWithProperties(origCopy.descriptorId, newPos, origCopy.properties);
+		if (newQtId != QtNodes::InvalidNodeId)
+		{
+			for (auto it = origCopy.pinDefaultValues.cbegin(); it != origCopy.pinDefaultValues.cend(); ++it)
+				m_graphModel->setPinDefaultValue(newQtId, it.key(), it.value());
+			oldToNew.insert(oldCoreId, newQtId);
+		}
+	}
+
+	if (oldToNew.isEmpty())
+		return;
+
+	auto findPinIndex = [&](QtNodes::NodeId nid, QtNodes::PortType dir, const QString &pinId) -> QtNodes::PortIndex {
+		const auto pins = m_graphModel->resolvedPins(nid, dir);
+		for (size_t i = 0; i < pins.size(); ++i)
+		{
+			if (pins[i].id == pinId)
+				return static_cast<QtNodes::PortIndex>(i);
+		}
+		return QtNodes::InvalidPortIndex;
+	};
+
+	const std::vector<Core::Wire> wiresSnapshot = g.wires;
+	for (const Core::Wire &w : wiresSnapshot)
+	{
+		if (!oldToNew.contains(w.fromNodeId) || !oldToNew.contains(w.toNodeId))
+			continue;
+		const QtNodes::NodeId newOut = oldToNew.value(w.fromNodeId);
+		const QtNodes::NodeId newIn = oldToNew.value(w.toNodeId);
+		const QtNodes::PortIndex outIdx = findPinIndex(newOut, QtNodes::PortType::Out, w.fromPinId);
+		const QtNodes::PortIndex inIdx = findPinIndex(newIn, QtNodes::PortType::In, w.toPinId);
+		if (outIdx != QtNodes::InvalidPortIndex && inIdx != QtNodes::InvalidPortIndex)
+		{
+			const QtNodes::ConnectionId cid{newOut, outIdx, newIn, inIdx};
+			if (m_graphModel->connectionPossible(cid))
+				m_graphModel->addConnection(cid);
+		}
+	}
+
+	m_scene->clearSelection();
+	for (QtNodes::NodeId newQtId : oldToNew.values())
+	{
+		if (auto *ngo = m_scene->nodeGraphicsObject(newQtId))
+			ngo->setSelected(true);
+	}
+	updateStatusBar();
+}
+
+void LogicGraphWindow::onFrameSelectionOrFit()
+{
+	if (!m_scene || !m_view)
+		return;
+	const auto selected = m_scene->selectedNodes();
+	if (selected.empty())
+	{
+		onFitView();
+		return;
+	}
+	QRectF bounds;
+	for (QtNodes::NodeGraphicsObject *ngo : selected)
+	{
+		if (ngo)
+			bounds |= ngo->sceneBoundingRect();
+	}
+	if (!bounds.isEmpty())
+		m_view->fitInView(bounds.adjusted(-80, -80, 80, 80), Qt::KeepAspectRatio);
+}
+
+void LogicGraphWindow::onDiagnosticActivated(const QString &graphId, QtNodes::NodeId nodeId)
+{
+	if (!m_scene || !m_view || !m_graphModel)
+		return;
+	if (!graphId.isEmpty() && graphId != m_graphModel->activeGraphId())
+		onSwitchActiveGraph(graphId);
+	if (nodeId == QtNodes::InvalidNodeId || !m_graphModel->nodeExists(nodeId))
 		return;
 	m_scene->clearSelection();
 	if (auto *ngo = m_scene->nodeGraphicsObject(nodeId))
@@ -775,8 +1006,9 @@ void LogicGraphWindow::updateStatusBar()
 		: QFileInfo(m_currentFilePath).fileName();
 
 	m_statusLabel->setText(
-		QStringLiteral("%1   |   Nodes: %2   |   Catalog: %3 actions   |   RMB / Drag pin: Add node   |   Compile -> C#")
+		QStringLiteral("%1   |   %2   |   Nodes: %3   |   Catalog: %4   |   Compile: F7 / Ctrl+B   |   Frame: F   |   Dup: Ctrl+D")
 			.arg(fileText)
+			.arg(m_graphModel->activeGraph().name)
 			.arg(nodeCount)
 			.arg(catalogCount));
 }

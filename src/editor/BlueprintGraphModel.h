@@ -66,6 +66,15 @@ public:
 	const Core::BlueprintDocument &document() const { return m_doc; }
 	Core::BlueprintDocument &document() { return m_doc; }
 
+	Core::FunctionGraph &activeGraph();
+	const Core::FunctionGraph &activeGraph() const;
+	const QString &activeGraphId() const { return m_activeGraphId; }
+	bool setActiveGraph(const QString &graphId);
+
+	QString addFunctionGraph(const QString &baseName = QStringLiteral("NewFunction"));
+	bool updateFunctionGraph(const QString &graphId, const Core::FunctionGraph &updatedSignature);
+	bool removeFunctionGraph(const QString &graphId);
+
 	QtNodes::NodeId addNodeWithProperties(
 		const QString &descriptorId,
 		const QPointF &pos,
@@ -99,20 +108,26 @@ public:
 
 Q_SIGNALS:
 	void variablesChanged();
+	void graphsChanged();
+	void activeGraphChanged(const QString &graphId);
 	void documentMetaChanged();
 	void catalogReloaded();
 
 private:
 	int findPortIndex(QtNodes::NodeId nodeId, QtNodes::PortType portType, const QString &pinId) const;
 	bool wouldCreateDataCycle(QtNodes::NodeId outNodeId, QtNodes::NodeId inNodeId) const;
+	void pruneInvalidWiresInGraph(Core::FunctionGraph &graph, const QString &onlyTouchingNodeDescId = {}, const QString &onlyMatchingGraphId = {});
+	void reapplyActiveGraphDiagnostics();
 	void syncStylesFromRegistry();
 
 	Core::TypeRegistry m_types;
 	Core::NodeCatalog m_catalog;
 	Core::BlueprintDocument m_doc;
+	QString m_activeGraphId = QStringLiteral("event_graph");
 	QStringList m_catalogDirs;
 	QHash<QtNodes::NodeId, QSize> m_nodeSizes;
 	QHash<QtNodes::NodeId, QtNodes::NodeValidationState> m_validationStates;
+	std::vector<Codegen::CompileDiagnostic> m_lastDiagnostics;
 };
 
 } // namespace LogicGraph::Editor

@@ -9,8 +9,10 @@
 #include <QJsonArray>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPushButton>
 #include <QScrollArea>
 #include <QSpinBox>
+#include <QUuid>
 #include <QVBoxLayout>
 
 #include <array>
@@ -50,6 +52,7 @@ DetailsPanel::DetailsPanel(BlueprintGraphModel *model, QWidget *parent)
 	if (m_model)
 	{
 		connect(m_model, &BlueprintGraphModel::variablesChanged, this, &DetailsPanel::refresh);
+		connect(m_model, &BlueprintGraphModel::graphsChanged, this, &DetailsPanel::refresh);
 		connect(m_model, &BlueprintGraphModel::documentMetaChanged, this, &DetailsPanel::refresh);
 		connect(m_model, &QtNodes::AbstractGraphModel::nodeDeleted, this, [this](QtNodes::NodeId id) {
 			if (m_mode == Mode::Node && m_nodeId == id)
@@ -76,6 +79,7 @@ void DetailsPanel::inspectNode(QtNodes::NodeId nodeId)
 		m_mode = Mode::Node;
 		m_nodeId = nodeId;
 		m_variableId.clear();
+		m_functionGraphId.clear();
 		rebuildUi();
 	}
 	else
@@ -91,6 +95,24 @@ void DetailsPanel::inspectVariable(const QString &variableId)
 		m_mode = Mode::Variable;
 		m_variableId = variableId;
 		m_nodeId = QtNodes::InvalidNodeId;
+		m_functionGraphId.clear();
+		rebuildUi();
+	}
+	else
+	{
+		inspectClassSettings();
+	}
+}
+
+void DetailsPanel::inspectFunction(const QString &graphId)
+{
+	const Core::FunctionGraph *fg = m_model ? m_model->document().findGraph(graphId) : nullptr;
+	if (fg && !fg->isEventGraph)
+	{
+		m_mode = Mode::Function;
+		m_functionGraphId = fg->id;
+		m_nodeId = QtNodes::InvalidNodeId;
+		m_variableId.clear();
 		rebuildUi();
 	}
 	else
@@ -104,6 +126,7 @@ void DetailsPanel::inspectClassSettings()
 	m_mode = Mode::ClassSettings;
 	m_nodeId = QtNodes::InvalidNodeId;
 	m_variableId.clear();
+	m_functionGraphId.clear();
 	rebuildUi();
 }
 
@@ -412,9 +435,166 @@ void DetailsPanel::rebuildUi()
 		}
 		root->addLayout(form);
 	}
+	else if (m_mode == Mode::Function)
+	{
+		const Core::FunctionGraph *fg = m_model->document().findGraph(m_functionGraphId);
+		if (!fg || fg->isEventGraph)
+		{
+			m_mode = Mode::ClassSettings;
+			rebuildUi();
+			return;
+		}
+
+		root->addWidget(makeSectionHeader(QStringLiteral("Function Details"), content));
+		auto *form = new QFormLayout();
+		form->setSpacing(6);
+
+		const QString graphId = fg->id;
+		auto *nameEdit = new QLineEdit(fg->name, content);
+		auto *accessCombo = new QComboBox(content);
+		accessCombo->addItems({QStringLiteral("private"), QStringLiteral("public"), QStringLiteral("protected")});
+		accessCombo->setCurrentText(fg->accessModifier.isEmpty() ? QStringLiteral("private") : fg->accessModifier);
+
+		auto *pureCb = new QCheckBox(content);
+		pureCb->setChecked(fg->isPure);
+
+		auto commitMeta = [this, graphId, nameEdit, accessCombo, pureCb]() {
+			if (!m_model)
+				return;
+			const Core::FunctionGraph *cur = m_model->document().findGraph(graphId);
+			if (!cur)
+				return;
+			Core::FunctionGraph updated = *cur;
+			if (!nameEdit->text().trimmed().isEmpty())
+				updated.name = nameEdit->text().trimmed();
+			updated.accessModifier = accessCombo->currentText();
+			updated.isPure = pureCb->isChecked();
+			m_updatingFromUi = true;
+			m_model->updateFunctionGraph(graphId, updated);
+			m_updatingFromUi = false;
+		};
+		connect(nameEdit, &QLineEdit::editingFinished, this, commitMeta);
+		connect(accessCombo, &QComboBox::currentTextChanged, this, [commitMeta](const QString &) { commitMeta(); });
+		connect(pureCb, &QCheckBox::toggled, this, [commitMeta](bool) { commitMeta(); });
+
+		form->addRow(QStringLiteral("Name"), nameEdit);
+		form->addRow(QStringLiteral("Access"), accessCombo);
+		form->addRow(QStringLiteral("Pure"), pureCb);
+		root->addLayout(form);
+
+		auto addParamSection = [&](const QString &title, bool isOutput, const std::vector<Core::FunctionParam> &params) {
+			auto *hdrRow = new QHBoxLayout();
+			hdrRow->setContentsMargins(0, 4, 0, 0);
+			hdrRow->addWidget(makeSectionHeader(title, content), 1);
+			auto *addParamBtn = new QPushButton(QStringLiteral("+"), content);
+			addParamBtn->setFixedSize(22, 20);
+			hdrRow->addWidget(addParamBtn);
+			root->addLayout(hdrRow);
+
+			connect(addParamBtn, &QPushButton::clicked, this, [this, graphId, isOutput]() {
+				if (!m_model)
+					return;
+				const Core::FunctionGraph *cur = m_model->document().findGraph(graphId);
+				if (!cur)
+					return;
+				Core::FunctionGraph updated = *cur;
+				auto &list = isOutput ? updated.outputs : updated.inputs;
+				Core::FunctionParam p;
+				p.id = QStringLiteral("p_%1").arg(QUuid::createUuid().toString(QUuid::Id128).left(8));
+				p.typeId = QStringLiteral("core.float");
+				p.defaultValue = 0.0;
+				const QString base = isOutput ? QStringLiteral("outVal") : QStringLiteral("inVal");
+				int idx = static_cast<int>(list.size()) + 1;
+				p.name = QStringLiteral("%1%2").arg(base).arg(idx);
+				list.push_back(std::move(p));
+				m_updatingFromUi = true;
+				m_model->updateFunctionGraph(graphId, updated);
+				m_updatingFromUi = false;
+				rebuildUi();
+			});
+
+			for (size_t i = 0; i < params.size(); ++i)
+			{
+				const Core::FunctionParam &p = params[i];
+				const QString paramId = p.id;
+				auto *rowWidget = new QWidget(content);
+				auto *rowLayout = new QHBoxLayout(rowWidget);
+				rowLayout->setContentsMargins(0, 0, 0, 0);
+				rowLayout->setSpacing(4);
+
+				auto *pNameEdit = new QLineEdit(p.name, rowWidget);
+				pNameEdit->setMinimumWidth(72);
+
+				auto *pTypeCombo = new QComboBox(rowWidget);
+				int selIdx = 0;
+				for (const Core::TypeDescriptor *td : m_model->types().allTypes())
+				{
+					if (!td || td->isExec || td->isWildcard)
+						continue;
+					pTypeCombo->addItem(td->displayName, td->id);
+					if (td->id == p.typeId)
+						selIdx = pTypeCombo->count() - 1;
+				}
+				pTypeCombo->setCurrentIndex(selIdx);
+
+				auto *delBtn = new QPushButton(QStringLiteral("x"), rowWidget);
+				delBtn->setFixedSize(20, 20);
+
+				auto commitParam = [this, graphId, isOutput, paramId, pNameEdit, pTypeCombo]() {
+					if (!m_model)
+						return;
+					const Core::FunctionGraph *cur = m_model->document().findGraph(graphId);
+					if (!cur)
+						return;
+					Core::FunctionGraph updated = *cur;
+					auto &list = isOutput ? updated.outputs : updated.inputs;
+					for (Core::FunctionParam &item : list)
+					{
+						if (item.id == paramId)
+						{
+							if (!pNameEdit->text().trimmed().isEmpty())
+								item.name = pNameEdit->text().trimmed();
+							item.typeId = pTypeCombo->currentData().toString();
+							break;
+						}
+					}
+					m_updatingFromUi = true;
+					m_model->updateFunctionGraph(graphId, updated);
+					m_updatingFromUi = false;
+				};
+
+				connect(pNameEdit, &QLineEdit::editingFinished, this, commitParam);
+				connect(pTypeCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [commitParam](int) { commitParam(); });
+				connect(delBtn, &QPushButton::clicked, this, [this, graphId, isOutput, paramId]() {
+					if (!m_model)
+						return;
+					const Core::FunctionGraph *cur = m_model->document().findGraph(graphId);
+					if (!cur)
+						return;
+					Core::FunctionGraph updated = *cur;
+					auto &list = isOutput ? updated.outputs : updated.inputs;
+					list.erase(std::remove_if(list.begin(), list.end(), [&](const Core::FunctionParam &item) {
+						return item.id == paramId;
+					}), list.end());
+					m_updatingFromUi = true;
+					m_model->updateFunctionGraph(graphId, updated);
+					m_updatingFromUi = false;
+					rebuildUi();
+				});
+
+				rowLayout->addWidget(pNameEdit, 1);
+				rowLayout->addWidget(pTypeCombo, 1);
+				rowLayout->addWidget(delBtn);
+				root->addWidget(rowWidget);
+			}
+		};
+
+		addParamSection(QStringLiteral("Inputs"), false, fg->inputs);
+		addParamSection(QStringLiteral("Outputs"), true, fg->outputs);
+	}
 	else if (m_mode == Mode::Node)
 	{
-		const Core::NodeInstance *node = m_model->document().eventGraph().findNode(static_cast<quint64>(m_nodeId));
+		const Core::NodeInstance *node = m_model->activeGraph().findNode(static_cast<quint64>(m_nodeId));
 		if (!node)
 		{
 			m_mode = Mode::ClassSettings;

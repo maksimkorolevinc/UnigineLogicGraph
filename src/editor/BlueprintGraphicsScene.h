@@ -37,6 +37,7 @@ private:
 	void spawnAndMaybeConnect(
 		const QString &descriptorId,
 		const QString &variableId,
+		const QString &graphId,
 		const QPointF &scenePos,
 		QtNodes::NodeId srcNodeId,
 		QtNodes::PortType srcPortType,

@@ -29,6 +29,7 @@ namespace
 
 constexpr int kRoleDescriptorId = Qt::UserRole + 1;
 constexpr int kRoleVariableId = Qt::UserRole + 2;
+constexpr int kRoleGraphId = Qt::UserRole + 3;
 constexpr int kMaxDisplayedMenuNodes = 220;
 
 QIcon makeDotIcon(const QColor &color)
@@ -48,6 +49,7 @@ bool isTopLevelExpandedByDefault(const QString &catPath)
 	return catPath == QStringLiteral("Events") ||
 		catPath == QStringLiteral("Flow Control") ||
 		catPath == QStringLiteral("Variables") ||
+		catPath == QStringLiteral("Functions") ||
 		catPath.startsWith(QStringLiteral("Math"));
 }
 
@@ -182,8 +184,9 @@ QMenu *BlueprintGraphicsScene::buildActionMenu(
 		if (descId.isEmpty())
 			return;
 		const QString varId = item->data(0, kRoleVariableId).toString();
+		const QString graphId = item->data(0, kRoleGraphId).toString();
 		menu->close();
-		spawnAndMaybeConnect(descId, varId, scenePos, srcNodeId, srcPortType, srcPortIndex);
+		spawnAndMaybeConnect(descId, varId, graphId, scenePos, srcNodeId, srcPortType, srcPortIndex);
 	};
 
 	auto populateTree = [this, tree, hintLabel, fromOutType, toInType](const QString &query) {
@@ -257,14 +260,129 @@ QMenu *BlueprintGraphicsScene::buildActionMenu(
 			tryAddVarAction(QStringLiteral("core.var.set"), QStringLiteral("Set %1").arg(v.name), canSet);
 		}
 
-		// 2. Catalog nodes
+		// 2. User-defined Functions (Call + current function Return)
+		for (const Core::FunctionGraph &fg : m_bpModel.document().graphs)
+		{
+			if (fg.isEventGraph)
+				continue;
+
+			const QString title = fg.isPure
+				? QStringLiteral("Call %1 (Pure)").arg(fg.name)
+				: QStringLiteral("Call %1").arg(fg.name);
+			if (!trimmed.isEmpty() &&
+				!fg.name.contains(trimmed, Qt::CaseInsensitive) &&
+				!QStringLiteral("Functions").contains(trimmed, Qt::CaseInsensitive))
+			{
+				continue;
+			}
+
+			bool compatibleFromOut = fromOutType.isEmpty();
+			if (!compatibleFromOut)
+			{
+				if (!fg.isPure && m_bpModel.types().canConnect(fromOutType, QStringLiteral("core.exec")))
+				{
+					compatibleFromOut = true;
+				}
+				else
+				{
+					for (const Core::FunctionParam &p : fg.inputs)
+					{
+						if (m_bpModel.types().canConnect(fromOutType, p.typeId))
+						{
+							compatibleFromOut = true;
+							break;
+						}
+					}
+				}
+			}
+
+			bool compatibleToIn = toInType.isEmpty();
+			if (!compatibleToIn)
+			{
+				if (!fg.isPure && m_bpModel.types().canConnect(QStringLiteral("core.exec"), toInType))
+				{
+					compatibleToIn = true;
+				}
+				else
+				{
+					for (const Core::FunctionParam &p : fg.outputs)
+					{
+						if (m_bpModel.types().canConnect(p.typeId, toInType))
+						{
+							compatibleToIn = true;
+							break;
+						}
+					}
+				}
+			}
+
+			if (!compatibleFromOut || !compatibleToIn)
+				continue;
+			if (shownCount >= kMaxDisplayedMenuNodes)
+			{
+				truncated = true;
+				break;
+			}
+
+			QTreeWidgetItem *group = getOrCreateGroup(QStringLiteral("Functions"));
+			auto *leaf = group ? new QTreeWidgetItem(group) : new QTreeWidgetItem(tree);
+			leaf->setText(0, title);
+			leaf->setIcon(0, makeDotIcon(fg.isPure ? QColor(45, 168, 128) : QColor(72, 134, 210)));
+			leaf->setData(0, kRoleDescriptorId, QStringLiteral("core.func.call"));
+			leaf->setData(0, kRoleGraphId, fg.id);
+			if (!firstLeaf)
+				firstLeaf = leaf;
+			++shownCount;
+		}
+
+		const Core::FunctionGraph &curGraph = m_bpModel.activeGraph();
+		if (!curGraph.isEventGraph && toInType.isEmpty())
+		{
+			bool retCompatible = fromOutType.isEmpty() ||
+				(!curGraph.isPure && m_bpModel.types().canConnect(fromOutType, QStringLiteral("core.exec")));
+			if (!retCompatible)
+			{
+				for (const Core::FunctionParam &p : curGraph.outputs)
+				{
+					if (m_bpModel.types().canConnect(fromOutType, p.typeId))
+					{
+						retCompatible = true;
+						break;
+					}
+				}
+			}
+			const QString retTitle = QStringLiteral("Return Node");
+			if (retCompatible &&
+				(trimmed.isEmpty() ||
+					retTitle.contains(trimmed, Qt::CaseInsensitive) ||
+					QStringLiteral("Functions").contains(trimmed, Qt::CaseInsensitive)) &&
+				shownCount < kMaxDisplayedMenuNodes)
+			{
+				QTreeWidgetItem *group = getOrCreateGroup(QStringLiteral("Functions"));
+				auto *leaf = group ? new QTreeWidgetItem(group) : new QTreeWidgetItem(tree);
+				leaf->setText(0, retTitle);
+				leaf->setIcon(0, makeDotIcon(QColor(94, 60, 139)));
+				leaf->setData(0, kRoleDescriptorId, QStringLiteral("core.func.return"));
+				if (!firstLeaf)
+					firstLeaf = leaf;
+				++shownCount;
+			}
+		}
+
+		// 3. Catalog nodes
 		const auto matches = m_bpModel.catalog().searchNodes(trimmed, &m_bpModel.types(), fromOutType, toInType);
 		for (const Core::NodeDescriptor *desc : matches)
 		{
 			if (!desc)
 				continue;
-			if (desc->id == QStringLiteral("core.var.get") || desc->id == QStringLiteral("core.var.set"))
+			if (desc->id == QStringLiteral("core.var.get") ||
+				desc->id == QStringLiteral("core.var.set") ||
+				desc->id == QStringLiteral("core.func.entry") ||
+				desc->id == QStringLiteral("core.func.call") ||
+				desc->id == QStringLiteral("core.func.return"))
+			{
 				continue;
+			}
 
 			if (!trimmed.isEmpty() && shownCount >= kMaxDisplayedMenuNodes)
 			{
@@ -335,16 +453,20 @@ QMenu *BlueprintGraphicsScene::buildActionMenu(
 void BlueprintGraphicsScene::spawnAndMaybeConnect(
 	const QString &descriptorId,
 	const QString &variableId,
+	const QString &graphId,
 	const QPointF &scenePos,
 	QtNodes::NodeId srcNodeId,
 	QtNodes::PortType srcPortType,
 	QtNodes::PortIndex srcPortIndex)
 {
 	QtNodes::NodeId newNodeId = QtNodes::InvalidNodeId;
-	if (!variableId.isEmpty())
+	if (!variableId.isEmpty() || !graphId.isEmpty())
 	{
 		QJsonObject props;
-		props[QStringLiteral("variableId")] = variableId;
+		if (!variableId.isEmpty())
+			props[QStringLiteral("variableId")] = variableId;
+		if (!graphId.isEmpty())
+			props[QStringLiteral("graphId")] = graphId;
 		newNodeId = m_bpModel.addNodeWithProperties(descriptorId, scenePos, props);
 	}
 	else

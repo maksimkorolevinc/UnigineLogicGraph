@@ -26,7 +26,7 @@ public:
 	void clear();
 
 Q_SIGNALS:
-	void diagnosticActivated(QtNodes::NodeId nodeId);
+	void diagnosticActivated(const QString &graphId, QtNodes::NodeId nodeId);
 
 private Q_SLOTS:
 	void onItemActivated(QListWidgetItem *item);

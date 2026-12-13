@@ -88,13 +88,46 @@ BlueprintGraphModel::BlueprintGraphModel(QObject *parent)
 
 QtNodes::NodeId BlueprintGraphModel::newNodeId()
 {
-	return toQtNodeId(m_doc.eventGraph().allocateId());
+	return toQtNodeId(activeGraph().allocateId());
+}
+
+Core::FunctionGraph &BlueprintGraphModel::activeGraph()
+{
+	if (Core::FunctionGraph *g = m_doc.findGraph(m_activeGraphId))
+		return *g;
+	Core::FunctionGraph &eg = m_doc.eventGraph();
+	m_activeGraphId = eg.id;
+	return eg;
+}
+
+const Core::FunctionGraph &BlueprintGraphModel::activeGraph() const
+{
+	if (const Core::FunctionGraph *g = m_doc.findGraph(m_activeGraphId))
+		return *g;
+	return m_doc.eventGraph();
+}
+
+bool BlueprintGraphModel::setActiveGraph(const QString &graphId)
+{
+	const Core::FunctionGraph *g = m_doc.findGraph(graphId);
+	if (!g)
+		return false;
+	if (m_activeGraphId == g->id)
+		return true;
+
+	m_nodeSizes.clear();
+	m_validationStates.clear();
+	m_activeGraphId = g->id;
+	Q_EMIT modelReset();
+	reapplyActiveGraphDiagnostics();
+	Q_EMIT activeGraphChanged(m_activeGraphId);
+	return true;
 }
 
 std::unordered_set<QtNodes::NodeId> BlueprintGraphModel::allNodeIds() const
 {
 	std::unordered_set<QtNodes::NodeId> ids;
-	for (const Core::NodeInstance &n : m_doc.eventGraph().nodes)
+	for (const Core::NodeInstance &n : activeGraph().nodes)
 		ids.insert(toQtNodeId(n.id));
 	return ids;
 }
@@ -103,7 +136,8 @@ std::vector<Core::PinDescriptor> BlueprintGraphModel::resolvedPins(
 	QtNodes::NodeId nodeId,
 	QtNodes::PortType portType) const
 {
-	const Core::NodeInstance *node = m_doc.eventGraph().findNode(toCoreId(nodeId));
+	const Core::FunctionGraph &g = activeGraph();
+	const Core::NodeInstance *node = g.findNode(toCoreId(nodeId));
 	if (!node)
 		return {};
 
@@ -112,7 +146,7 @@ std::vector<Core::PinDescriptor> BlueprintGraphModel::resolvedPins(
 		: Core::PinDirection::Out;
 
 	std::vector<Core::PinDescriptor> filtered;
-	for (Core::PinDescriptor &p : m_doc.resolveNodePins(*node, m_catalog))
+	for (Core::PinDescriptor &p : m_doc.resolveNodePins(*node, m_catalog, &g))
 	{
 		if (p.direction == targetDir)
 			filtered.push_back(std::move(p));
@@ -148,7 +182,7 @@ int BlueprintGraphModel::findPortIndex(
 std::unordered_set<QtNodes::ConnectionId> BlueprintGraphModel::allConnectionIds(QtNodes::NodeId const nodeId) const
 {
 	std::unordered_set<QtNodes::ConnectionId> result;
-	const Core::FunctionGraph &g = m_doc.eventGraph();
+	const Core::FunctionGraph &g = activeGraph();
 
 	for (const Core::Wire &w : g.wires)
 	{
@@ -180,7 +214,7 @@ std::unordered_set<QtNodes::ConnectionId> BlueprintGraphModel::connections(
 	if (!pinOpt)
 		return result;
 
-	const Core::FunctionGraph &g = m_doc.eventGraph();
+	const Core::FunctionGraph &g = activeGraph();
 	for (const Core::Wire &w : g.wires)
 	{
 		if (portType == QtNodes::PortType::Out)
@@ -226,7 +260,7 @@ bool BlueprintGraphModel::connectionExists(QtNodes::ConnectionId const connectio
 	if (!outPin || !inPin)
 		return false;
 
-	for (const Core::Wire &w : m_doc.eventGraph().wires)
+	for (const Core::Wire &w : activeGraph().wires)
 	{
 		if (w.fromNodeId == toCoreId(connectionId.outNodeId) &&
 			w.fromPinId == outPin->id &&
@@ -245,7 +279,7 @@ QtNodes::NodeId BlueprintGraphModel::addNode(QString const nodeType)
 	if (!desc)
 		return QtNodes::InvalidNodeId;
 
-	const quint64 id = m_doc.eventGraph().addNode(nodeType, QPointF(), desc->defaultProperties);
+	const quint64 id = activeGraph().addNode(nodeType, QPointF(), desc->defaultProperties);
 	const QtNodes::NodeId qid = toQtNodeId(id);
 	Q_EMIT nodeCreated(qid);
 	return qid;
@@ -264,7 +298,7 @@ QtNodes::NodeId BlueprintGraphModel::addNodeWithProperties(
 	for (auto it = properties.constBegin(); it != properties.constEnd(); ++it)
 		merged[it.key()] = it.value();
 
-	const quint64 id = m_doc.eventGraph().addNode(descriptorId, pos, merged);
+	const quint64 id = activeGraph().addNode(descriptorId, pos, merged);
 	const QtNodes::NodeId qid = toQtNodeId(id);
 	Q_EMIT nodeCreated(qid);
 	return qid;
@@ -280,7 +314,7 @@ bool BlueprintGraphModel::wouldCreateDataCycle(QtNodes::NodeId outNodeId, QtNode
 	q.push(toCoreId(inNodeId));
 	visited.insert(toCoreId(inNodeId));
 
-	const Core::FunctionGraph &g = m_doc.eventGraph();
+	const Core::FunctionGraph &g = activeGraph();
 	while (!q.empty())
 	{
 		const quint64 cur = q.front();
@@ -291,7 +325,7 @@ bool BlueprintGraphModel::wouldCreateDataCycle(QtNodes::NodeId outNodeId, QtNode
 		const Core::NodeInstance *curNode = g.findNode(cur);
 		if (!curNode)
 			continue;
-		const auto pins = m_doc.resolveNodePins(*curNode, m_catalog);
+		const auto pins = m_doc.resolveNodePins(*curNode, m_catalog, &g);
 
 		for (const Core::Wire *w : g.outgoingWires(cur))
 		{
@@ -359,7 +393,7 @@ void BlueprintGraphModel::addConnection(QtNodes::ConnectionId const connectionId
 	if (!outPin || !inPin)
 		return;
 
-	m_doc.eventGraph().addWire(
+	activeGraph().addWire(
 		toCoreId(connectionId.outNodeId),
 		outPin->id,
 		toCoreId(connectionId.inNodeId),
@@ -371,14 +405,29 @@ void BlueprintGraphModel::addConnection(QtNodes::ConnectionId const connectionId
 
 bool BlueprintGraphModel::nodeExists(QtNodes::NodeId const nodeId) const
 {
-	return m_doc.eventGraph().findNode(toCoreId(nodeId)) != nullptr;
+	return activeGraph().findNode(toCoreId(nodeId)) != nullptr;
 }
 
 QString BlueprintGraphModel::nodeCaption(QtNodes::NodeId nodeId) const
 {
-	const Core::NodeInstance *node = m_doc.eventGraph().findNode(toCoreId(nodeId));
+	const Core::FunctionGraph &g = activeGraph();
+	const Core::NodeInstance *node = g.findNode(toCoreId(nodeId));
 	if (!node)
 		return {};
+
+	if (node->descriptorId == QStringLiteral("core.func.entry"))
+		return g.name;
+
+	if (node->descriptorId == QStringLiteral("core.func.return"))
+		return QStringLiteral("Return");
+
+	if (node->descriptorId == QStringLiteral("core.func.call"))
+	{
+		const QString ref = node->properties.value(QStringLiteral("graphId")).toString();
+		if (const Core::FunctionGraph *target = m_doc.findGraph(ref); target && !target->isEventGraph)
+			return target->isPure ? (target->name + QStringLiteral(" (Pure)")) : target->name;
+		return QStringLiteral("Call <Missing>");
+	}
 
 	if (node->descriptorId == QStringLiteral("core.var.get") ||
 		node->descriptorId == QStringLiteral("core.var.set"))
@@ -415,9 +464,17 @@ QString BlueprintGraphModel::nodeCaption(QtNodes::NodeId nodeId) const
 
 QColor BlueprintGraphModel::nodeHeaderColor(QtNodes::NodeId nodeId) const
 {
-	const Core::NodeInstance *node = m_doc.eventGraph().findNode(toCoreId(nodeId));
+	const Core::NodeInstance *node = activeGraph().findNode(toCoreId(nodeId));
 	if (!node)
 		return QColor(54, 59, 70);
+
+	if (node->descriptorId == QStringLiteral("core.func.call"))
+	{
+		const QString ref = node->properties.value(QStringLiteral("graphId")).toString();
+		if (const Core::FunctionGraph *target = m_doc.findGraph(ref); target && target->isPure)
+			return QColor(45, 107, 88);
+		return QColor(43, 82, 122);
+	}
 
 	const Core::NodeDescriptor *desc = m_catalog.findNode(node->descriptorId);
 	if (desc && !desc->headerColorHex.isEmpty())
@@ -431,7 +488,7 @@ QColor BlueprintGraphModel::nodeHeaderColor(QtNodes::NodeId nodeId) const
 
 QVariant BlueprintGraphModel::nodeData(QtNodes::NodeId nodeId, QtNodes::NodeRole role) const
 {
-	const Core::NodeInstance *node = m_doc.eventGraph().findNode(toCoreId(nodeId));
+	const Core::NodeInstance *node = activeGraph().findNode(toCoreId(nodeId));
 	if (!node)
 		return {};
 
@@ -486,7 +543,7 @@ QVariant BlueprintGraphModel::nodeData(QtNodes::NodeId nodeId, QtNodes::NodeRole
 
 bool BlueprintGraphModel::setNodeData(QtNodes::NodeId nodeId, QtNodes::NodeRole role, QVariant value)
 {
-	Core::NodeInstance *node = m_doc.eventGraph().findNode(toCoreId(nodeId));
+	Core::NodeInstance *node = activeGraph().findNode(toCoreId(nodeId));
 	if (!node)
 		return false;
 
@@ -517,7 +574,7 @@ QString BlueprintGraphModel::pinDefaultDisplayText(QtNodes::NodeId nodeId, const
 	if (pin.direction != Core::PinDirection::In || pin.kind != Core::PinKind::Data)
 		return {};
 
-	const Core::NodeInstance *node = m_doc.eventGraph().findNode(toCoreId(nodeId));
+	const Core::NodeInstance *node = activeGraph().findNode(toCoreId(nodeId));
 	if (!node)
 		return {};
 
@@ -590,7 +647,7 @@ bool BlueprintGraphModel::deleteConnection(QtNodes::ConnectionId const connectio
 	if (!outPin || !inPin)
 		return false;
 
-	auto &wires = m_doc.eventGraph().wires;
+	auto &wires = activeGraph().wires;
 	const auto it = std::find_if(wires.begin(), wires.end(), [&](const Core::Wire &w) {
 		return w.fromNodeId == toCoreId(connectionId.outNodeId) &&
 			w.fromPinId == outPin->id &&
@@ -608,11 +665,17 @@ bool BlueprintGraphModel::deleteConnection(QtNodes::ConnectionId const connectio
 
 bool BlueprintGraphModel::deleteNode(QtNodes::NodeId const nodeId)
 {
+	if (const Core::NodeInstance *node = activeGraph().findNode(toCoreId(nodeId)))
+	{
+		if (node->descriptorId == QStringLiteral("core.func.entry"))
+			return false;
+	}
+
 	const auto conns = allConnectionIds(nodeId);
 	for (const auto &cid : conns)
 		deleteConnection(cid);
 
-	if (!m_doc.eventGraph().removeNode(toCoreId(nodeId)))
+	if (!activeGraph().removeNode(toCoreId(nodeId)))
 		return false;
 
 	m_nodeSizes.remove(nodeId);
@@ -623,7 +686,7 @@ bool BlueprintGraphModel::deleteNode(QtNodes::NodeId const nodeId)
 
 QJsonObject BlueprintGraphModel::saveNode(QtNodes::NodeId const nodeId) const
 {
-	const Core::NodeInstance *node = m_doc.eventGraph().findNode(toCoreId(nodeId));
+	const Core::NodeInstance *node = activeGraph().findNode(toCoreId(nodeId));
 	if (!node)
 		return {};
 
@@ -665,7 +728,7 @@ void BlueprintGraphModel::loadNode(QJsonObject const &nodeJson)
 	for (auto it = defs.constBegin(); it != defs.constEnd(); ++it)
 		node.pinDefaultValues.insert(it.key(), it.value());
 
-	const quint64 restoredId = m_doc.eventGraph().restoreNode(std::move(node));
+	const quint64 restoredId = activeGraph().restoreNode(std::move(node));
 	const QtNodes::NodeId qid = toQtNodeId(restoredId);
 	Q_EMIT nodeCreated(qid);
 	Q_EMIT nodePositionUpdated(qid);
@@ -673,7 +736,7 @@ void BlueprintGraphModel::loadNode(QJsonObject const &nodeJson)
 
 void BlueprintGraphModel::setNodeProperty(QtNodes::NodeId nodeId, const QString &key, const QJsonValue &val)
 {
-	Core::NodeInstance *node = m_doc.eventGraph().findNode(toCoreId(nodeId));
+	Core::NodeInstance *node = activeGraph().findNode(toCoreId(nodeId));
 	if (!node)
 		return;
 
@@ -694,7 +757,7 @@ void BlueprintGraphModel::setNodeProperty(QtNodes::NodeId nodeId, const QString 
 
 void BlueprintGraphModel::setPinDefaultValue(QtNodes::NodeId nodeId, const QString &pinId, const QJsonValue &val)
 {
-	Core::NodeInstance *node = m_doc.eventGraph().findNode(toCoreId(nodeId));
+	Core::NodeInstance *node = activeGraph().findNode(toCoreId(nodeId));
 	if (!node)
 		return;
 
@@ -736,25 +799,42 @@ bool BlueprintGraphModel::updateVariable(const QString &varId, const Core::Varia
 			v = updated;
 			v.id = varId;
 
-			for (const Core::NodeInstance &n : m_doc.eventGraph().nodes)
+			const QString activeId = activeGraphId();
+			for (Core::FunctionGraph &g : m_doc.graphs)
 			{
-				if ((n.descriptorId == QStringLiteral("core.var.get") ||
-						n.descriptorId == QStringLiteral("core.var.set")) &&
-					n.properties.value(QStringLiteral("variableId")).toString() == varId)
+				const bool isActive = (g.id == activeId);
+				if (typeChanged)
 				{
-					const QtNodes::NodeId qid = toQtNodeId(n.id);
+					g.wires.erase(
+						std::remove_if(g.wires.begin(), g.wires.end(), [&](const Core::Wire &w) {
+							const Core::NodeInstance *fn = g.findNode(w.fromNodeId);
+							const Core::NodeInstance *tn = g.findNode(w.toNodeId);
+							const bool fromVar = fn &&
+								(fn->descriptorId == QStringLiteral("core.var.get") || fn->descriptorId == QStringLiteral("core.var.set")) &&
+								fn->properties.value(QStringLiteral("variableId")).toString() == varId &&
+								w.fromPinId == QStringLiteral("value");
+							const bool toVar = tn &&
+								tn->descriptorId == QStringLiteral("core.var.set") &&
+								tn->properties.value(QStringLiteral("variableId")).toString() == varId &&
+								w.toPinId == QStringLiteral("value");
+							return fromVar || toVar;
+						}),
+						g.wires.end());
+				}
+
+				if (isActive)
+				{
 					if (typeChanged)
+						Q_EMIT modelReset();
+					for (const Core::NodeInstance &n : g.nodes)
 					{
-						for (const auto &cid : allConnectionIds(qid))
+						if ((n.descriptorId == QStringLiteral("core.var.get") ||
+								n.descriptorId == QStringLiteral("core.var.set")) &&
+							n.properties.value(QStringLiteral("variableId")).toString() == varId)
 						{
-							if (auto outPin = pinDescriptor(cid.outNodeId, QtNodes::PortType::Out, cid.outPortIndex);
-								outPin && outPin->kind == Core::PinKind::Data)
-							{
-								deleteConnection(cid);
-							}
+							Q_EMIT nodeUpdated(toQtNodeId(n.id));
 						}
 					}
-					Q_EMIT nodeUpdated(qid);
 				}
 			}
 
@@ -774,7 +854,7 @@ bool BlueprintGraphModel::removeVariable(const QString &varId)
 		return false;
 
 	m_doc.variables.erase(it);
-	for (const Core::NodeInstance &n : m_doc.eventGraph().nodes)
+	for (const Core::NodeInstance &n : activeGraph().nodes)
 	{
 		if ((n.descriptorId == QStringLiteral("core.var.get") ||
 				n.descriptorId == QStringLiteral("core.var.set")) &&
@@ -785,6 +865,195 @@ bool BlueprintGraphModel::removeVariable(const QString &varId)
 	}
 
 	Q_EMIT variablesChanged();
+	return true;
+}
+
+void BlueprintGraphModel::pruneInvalidWiresInGraph(
+	Core::FunctionGraph &graph,
+	const QString &onlyTouchingNodeDescId,
+	const QString &onlyMatchingGraphId)
+{
+	auto findPin = [](const std::vector<Core::PinDescriptor> &pins, const QString &pinId, Core::PinDirection dir) -> const Core::PinDescriptor * {
+		for (const Core::PinDescriptor &p : pins)
+		{
+			if (p.direction == dir && p.id == pinId)
+				return &p;
+		}
+		return nullptr;
+	};
+
+	graph.wires.erase(
+		std::remove_if(graph.wires.begin(), graph.wires.end(), [&](const Core::Wire &w) {
+			const Core::NodeInstance *fromNode = graph.findNode(w.fromNodeId);
+			const Core::NodeInstance *toNode = graph.findNode(w.toNodeId);
+			if (!fromNode || !toNode)
+				return true;
+
+			if (!onlyTouchingNodeDescId.isEmpty())
+			{
+				const bool fromMatches = (fromNode->descriptorId == onlyTouchingNodeDescId) &&
+					(onlyMatchingGraphId.isEmpty() || fromNode->properties.value(QStringLiteral("graphId")).toString() == onlyMatchingGraphId);
+				const bool toMatches = (toNode->descriptorId == onlyTouchingNodeDescId) &&
+					(onlyMatchingGraphId.isEmpty() || toNode->properties.value(QStringLiteral("graphId")).toString() == onlyMatchingGraphId);
+				if (!fromMatches && !toMatches)
+					return false;
+			}
+
+			const auto fromPins = m_doc.resolveNodePins(*fromNode, m_catalog, &graph);
+			const auto toPins = m_doc.resolveNodePins(*toNode, m_catalog, &graph);
+			const Core::PinDescriptor *fp = findPin(fromPins, w.fromPinId, Core::PinDirection::Out);
+			const Core::PinDescriptor *tp = findPin(toPins, w.toPinId, Core::PinDirection::In);
+			if (!fp || !tp)
+				return true;
+			return !m_types.canConnect(fp->typeId, tp->typeId);
+		}),
+		graph.wires.end());
+}
+
+QString BlueprintGraphModel::addFunctionGraph(const QString &baseName)
+{
+	QString cleanBase = baseName.trimmed().isEmpty() ? QStringLiteral("NewFunction") : baseName.trimmed();
+	QString candidate = cleanBase;
+	int suffix = 1;
+	while (m_doc.findGraph(candidate) != nullptr)
+		candidate = QStringLiteral("%1_%2").arg(cleanBase).arg(suffix++);
+
+	Core::FunctionGraph fg;
+	fg.id = QStringLiteral("func_%1").arg(QUuid::createUuid().toString(QUuid::Id128).left(8));
+	fg.name = candidate;
+	fg.isEventGraph = false;
+	fg.isPure = false;
+	fg.accessModifier = QStringLiteral("private");
+	fg.addNode(QStringLiteral("core.func.entry"), QPointF(-240.0, 0.0));
+	fg.addNode(QStringLiteral("core.func.return"), QPointF(240.0, 0.0));
+
+	const QString newId = fg.id;
+	m_doc.graphs.push_back(std::move(fg));
+	Q_EMIT graphsChanged();
+	return newId;
+}
+
+bool BlueprintGraphModel::updateFunctionGraph(const QString &graphId, const Core::FunctionGraph &updatedSignature)
+{
+	Core::FunctionGraph *target = m_doc.findGraph(graphId);
+	if (!target || target->isEventGraph)
+		return false;
+
+	auto paramsDiffer = [](const std::vector<Core::FunctionParam> &a, const std::vector<Core::FunctionParam> &b) {
+		if (a.size() != b.size())
+			return true;
+		for (size_t i = 0; i < a.size(); ++i)
+		{
+			if (a[i].id != b[i].id || a[i].typeId != b[i].typeId)
+				return true;
+		}
+		return false;
+	};
+	const bool signaturePortsChanged = (target->isPure != updatedSignature.isPure) ||
+		paramsDiffer(target->inputs, updatedSignature.inputs) ||
+		paramsDiffer(target->outputs, updatedSignature.outputs);
+
+	target->name = updatedSignature.name.trimmed().isEmpty() ? target->name : updatedSignature.name.trimmed();
+	target->accessModifier = updatedSignature.accessModifier;
+	target->isPure = updatedSignature.isPure;
+	target->inputs = updatedSignature.inputs;
+	target->outputs = updatedSignature.outputs;
+
+	const QString activeId = activeGraphId();
+	for (Core::FunctionGraph &g : m_doc.graphs)
+	{
+		if (g.id == graphId)
+		{
+			const size_t beforeWires = g.wires.size();
+			pruneInvalidWiresInGraph(g);
+			if (g.id == activeId)
+			{
+				if (signaturePortsChanged || g.wires.size() != beforeWires)
+				{
+					m_nodeSizes.clear();
+					m_validationStates.clear();
+					Q_EMIT modelReset();
+					reapplyActiveGraphDiagnostics();
+				}
+				else
+				{
+					for (const Core::NodeInstance &n : g.nodes)
+					{
+						if (n.descriptorId == QStringLiteral("core.func.entry") ||
+							n.descriptorId == QStringLiteral("core.func.return") ||
+							(n.descriptorId == QStringLiteral("core.func.call") &&
+								n.properties.value(QStringLiteral("graphId")).toString() == graphId))
+						{
+							Q_EMIT nodeUpdated(toQtNodeId(n.id));
+						}
+					}
+				}
+			}
+		}
+		else
+		{
+			const size_t beforeWires = g.wires.size();
+			pruneInvalidWiresInGraph(g, QStringLiteral("core.func.call"), graphId);
+			if (g.id == activeId)
+			{
+				if (signaturePortsChanged || g.wires.size() != beforeWires)
+				{
+					m_nodeSizes.clear();
+					m_validationStates.clear();
+					Q_EMIT modelReset();
+					reapplyActiveGraphDiagnostics();
+				}
+				else
+				{
+					for (const Core::NodeInstance &n : g.nodes)
+					{
+						if (n.descriptorId == QStringLiteral("core.func.call") &&
+							n.properties.value(QStringLiteral("graphId")).toString() == graphId)
+						{
+							Q_EMIT nodeUpdated(toQtNodeId(n.id));
+						}
+					}
+				}
+			}
+		}
+	}
+
+	Q_EMIT graphsChanged();
+	return true;
+}
+
+bool BlueprintGraphModel::removeFunctionGraph(const QString &graphId)
+{
+	const auto it = std::find_if(m_doc.graphs.begin(), m_doc.graphs.end(), [&](const Core::FunctionGraph &g) {
+		return g.id == graphId && !g.isEventGraph;
+	});
+	if (it == m_doc.graphs.end())
+		return false;
+
+	m_doc.graphs.erase(it);
+
+	if (m_activeGraphId == graphId)
+	{
+		m_activeGraphId = m_doc.eventGraph().id;
+		m_nodeSizes.clear();
+		m_validationStates.clear();
+		Q_EMIT modelReset();
+		reapplyActiveGraphDiagnostics();
+		Q_EMIT activeGraphChanged(m_activeGraphId);
+	}
+	else
+	{
+		for (const Core::NodeInstance &n : activeGraph().nodes)
+		{
+			if (n.descriptorId == QStringLiteral("core.func.call") &&
+				n.properties.value(QStringLiteral("graphId")).toString() == graphId)
+			{
+				Q_EMIT nodeUpdated(toQtNodeId(n.id));
+			}
+		}
+	}
+
+	Q_EMIT graphsChanged();
 	return true;
 }
 
@@ -800,12 +1069,14 @@ void BlueprintGraphModel::setClassSettings(
 	Q_EMIT documentMetaChanged();
 }
 
-void BlueprintGraphModel::applyCompileDiagnostics(const std::vector<Codegen::CompileDiagnostic> &diagnostics)
+void BlueprintGraphModel::reapplyActiveGraphDiagnostics()
 {
-	clearCompileDiagnostics();
-	for (const Codegen::CompileDiagnostic &d : diagnostics)
+	const QString curGraphId = activeGraphId();
+	for (const Codegen::CompileDiagnostic &d : m_lastDiagnostics)
 	{
 		if (d.nodeId == 0)
+			continue;
+		if (!d.graphId.isEmpty() && d.graphId != curGraphId)
 			continue;
 		const QtNodes::NodeId qid = toQtNodeId(d.nodeId);
 		if (!nodeExists(qid))
@@ -818,8 +1089,16 @@ void BlueprintGraphModel::applyCompileDiagnostics(const std::vector<Codegen::Com
 	}
 }
 
+void BlueprintGraphModel::applyCompileDiagnostics(const std::vector<Codegen::CompileDiagnostic> &diagnostics)
+{
+	clearCompileDiagnostics();
+	m_lastDiagnostics = diagnostics;
+	reapplyActiveGraphDiagnostics();
+}
+
 void BlueprintGraphModel::clearCompileDiagnostics()
 {
+	m_lastDiagnostics.clear();
 	const auto prevIds = m_validationStates.keys();
 	m_validationStates.clear();
 	for (QtNodes::NodeId id : prevIds)
@@ -833,9 +1112,13 @@ void BlueprintGraphModel::loadDocument(Core::BlueprintDocument doc)
 {
 	m_nodeSizes.clear();
 	m_validationStates.clear();
+	m_lastDiagnostics.clear();
 	m_doc = std::move(doc);
+	m_activeGraphId = m_doc.eventGraph().id;
 	Q_EMIT modelReset();
 	Q_EMIT variablesChanged();
+	Q_EMIT graphsChanged();
+	Q_EMIT activeGraphChanged(m_activeGraphId);
 	Q_EMIT documentMetaChanged();
 }
 

@@ -264,8 +264,14 @@ void NodePaletteWidget::populateNodes()
 	{
 		if (!desc)
 			continue;
-		if (desc->id == QStringLiteral("core.var.get") || desc->id == QStringLiteral("core.var.set"))
+		if (desc->id == QStringLiteral("core.var.get") ||
+			desc->id == QStringLiteral("core.var.set") ||
+			desc->id == QStringLiteral("core.func.entry") ||
+			desc->id == QStringLiteral("core.func.call") ||
+			desc->id == QStringLiteral("core.func.return"))
+		{
 			continue;
+		}
 
 		const QString cat = desc->category.isEmpty() ? QStringLiteral("Misc") : desc->category;
 		QTreeWidgetItem *group = getOrCreateGroup(cat);

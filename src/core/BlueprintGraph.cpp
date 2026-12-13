@@ -70,6 +70,32 @@ bool variableFromJson(const QJsonObject &obj, VariableDecl &out, QString *errorO
 	return true;
 }
 
+QJsonObject functionParamToJson(const FunctionParam &p)
+{
+	QJsonObject obj;
+	obj[QStringLiteral("id")] = p.id;
+	obj[QStringLiteral("name")] = p.name;
+	obj[QStringLiteral("typeId")] = p.typeId;
+	if (!p.defaultValue.isUndefined() && !p.defaultValue.isNull())
+		obj[QStringLiteral("defaultValue")] = p.defaultValue;
+	return obj;
+}
+
+bool functionParamFromJson(const QJsonObject &obj, FunctionParam &out, QString *errorOut)
+{
+	out.id = obj.value(QStringLiteral("id")).toString();
+	out.name = obj.value(QStringLiteral("name")).toString();
+	out.typeId = obj.value(QStringLiteral("typeId")).toString();
+	if (out.id.isEmpty() || out.name.isEmpty() || out.typeId.isEmpty())
+	{
+		if (errorOut)
+			*errorOut = QStringLiteral("Function parameter missing 'id', 'name', or 'typeId'");
+		return false;
+	}
+	out.defaultValue = obj.value(QStringLiteral("defaultValue"));
+	return true;
+}
+
 } // namespace
 
 quint64 FunctionGraph::nextId()
@@ -202,6 +228,24 @@ QJsonObject FunctionGraph::toJson() const
 	obj[QStringLiteral("id")] = id;
 	obj[QStringLiteral("name")] = name;
 	obj[QStringLiteral("isEventGraph")] = isEventGraph;
+	if (isPure)
+		obj[QStringLiteral("isPure")] = true;
+	if (!accessModifier.isEmpty() && accessModifier != QStringLiteral("private"))
+		obj[QStringLiteral("accessModifier")] = accessModifier;
+	if (!inputs.empty())
+	{
+		QJsonArray inArr;
+		for (const FunctionParam &p : inputs)
+			inArr.append(functionParamToJson(p));
+		obj[QStringLiteral("inputs")] = inArr;
+	}
+	if (!outputs.empty())
+	{
+		QJsonArray outArr;
+		for (const FunctionParam &p : outputs)
+			outArr.append(functionParamToJson(p));
+		obj[QStringLiteral("outputs")] = outArr;
+	}
 
 	QJsonArray nodesArr;
 	for (const NodeInstance &n : nodes)
@@ -261,6 +305,26 @@ bool FunctionGraph::fromJson(const QJsonObject &json, FunctionGraph &out, QStrin
 	out.id = json.value(QStringLiteral("id")).toString(QStringLiteral("event_graph"));
 	out.name = json.value(QStringLiteral("name")).toString(QStringLiteral("EventGraph"));
 	out.isEventGraph = json.value(QStringLiteral("isEventGraph")).toBool(true);
+	out.isPure = json.value(QStringLiteral("isPure")).toBool(false);
+	out.accessModifier = json.value(QStringLiteral("accessModifier")).toString(QStringLiteral("private"));
+
+	const QJsonArray inputsArr = json.value(QStringLiteral("inputs")).toArray();
+	for (const QJsonValue &v : inputsArr)
+	{
+		FunctionParam p;
+		if (!functionParamFromJson(v.toObject(), p, errorOut))
+			return false;
+		out.inputs.push_back(std::move(p));
+	}
+
+	const QJsonArray outputsArr = json.value(QStringLiteral("outputs")).toArray();
+	for (const QJsonValue &v : outputsArr)
+	{
+		FunctionParam p;
+		if (!functionParamFromJson(v.toObject(), p, errorOut))
+			return false;
+		out.outputs.push_back(std::move(p));
+	}
 
 	quint64 maxId = 0;
 
@@ -369,7 +433,34 @@ const FunctionGraph &BlueprintDocument::eventGraph() const
 	return graphs.front();
 }
 
-std::vector<PinDescriptor> BlueprintDocument::resolveNodePins(const NodeInstance &node, const NodeCatalog &catalog) const
+FunctionGraph *BlueprintDocument::findGraph(const QString &graphIdOrName)
+{
+	if (graphIdOrName.isEmpty())
+		return nullptr;
+	for (FunctionGraph &g : graphs)
+	{
+		if (g.id == graphIdOrName || g.name == graphIdOrName)
+			return &g;
+	}
+	return nullptr;
+}
+
+const FunctionGraph *BlueprintDocument::findGraph(const QString &graphIdOrName) const
+{
+	if (graphIdOrName.isEmpty())
+		return nullptr;
+	for (const FunctionGraph &g : graphs)
+	{
+		if (g.id == graphIdOrName || g.name == graphIdOrName)
+			return &g;
+	}
+	return nullptr;
+}
+
+std::vector<PinDescriptor> BlueprintDocument::resolveNodePins(
+	const NodeInstance &node,
+	const NodeCatalog &catalog,
+	const FunctionGraph *owningGraph) const
 {
 	const NodeDescriptor *desc = catalog.findNode(node.descriptorId);
 	if (!desc)
@@ -390,6 +481,49 @@ std::vector<PinDescriptor> BlueprintDocument::resolveNodePins(const NodeInstance
 					p.displayName = varDecl->name;
 				}
 			}
+		}
+	}
+	else if (node.descriptorId == QStringLiteral("core.func.entry"))
+	{
+		resolved.clear();
+		if (owningGraph)
+		{
+			if (!owningGraph->isPure)
+				resolved.push_back(PinDescriptor::execOut());
+			for (const FunctionParam &p : owningGraph->inputs)
+				resolved.push_back(PinDescriptor::dataOut(p.id, p.name, p.typeId));
+		}
+	}
+	else if (node.descriptorId == QStringLiteral("core.func.return"))
+	{
+		resolved.clear();
+		if (owningGraph && !owningGraph->isEventGraph)
+		{
+			if (!owningGraph->isPure)
+				resolved.push_back(PinDescriptor::execIn());
+			for (const FunctionParam &p : owningGraph->outputs)
+				resolved.push_back(PinDescriptor::dataIn(p.id, p.name, p.typeId, p.defaultValue));
+		}
+		else
+		{
+			resolved.push_back(PinDescriptor::execIn());
+		}
+	}
+	else if (node.descriptorId == QStringLiteral("core.func.call"))
+	{
+		resolved.clear();
+		const QString targetRef = node.properties.value(QStringLiteral("graphId")).toString();
+		if (const FunctionGraph *target = findGraph(targetRef); target && !target->isEventGraph)
+		{
+			if (!target->isPure)
+			{
+				resolved.push_back(PinDescriptor::execIn());
+				resolved.push_back(PinDescriptor::execOut());
+			}
+			for (const FunctionParam &p : target->inputs)
+				resolved.push_back(PinDescriptor::dataIn(p.id, p.name, p.typeId, p.defaultValue));
+			for (const FunctionParam &p : target->outputs)
+				resolved.push_back(PinDescriptor::dataOut(p.id, p.name, p.typeId));
 		}
 	}
 	return resolved;
