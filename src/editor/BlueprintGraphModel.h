@@ -1,0 +1,118 @@
+#pragma once
+
+#include "../codegen/ICodegenBackend.h"
+#include "../core/BlueprintGraph.h"
+#include "../core/NodeCatalog.h"
+#include "../core/TypeSystem.h"
+
+#include <QtNodes/AbstractGraphModel>
+#include <QtNodes/Definitions>
+#include <QtNodes/NodeDelegateModel>
+
+#include <QHash>
+#include <QJsonObject>
+#include <QPointF>
+#include <QSize>
+#include <QString>
+#include <QStringList>
+
+#include <optional>
+#include <vector>
+
+namespace LogicGraph::Editor
+{
+
+class BlueprintGraphModel final : public QtNodes::AbstractGraphModel
+{
+	Q_OBJECT
+
+public:
+	explicit BlueprintGraphModel(QObject *parent = nullptr);
+
+	QtNodes::NodeId newNodeId() override;
+	std::unordered_set<QtNodes::NodeId> allNodeIds() const override;
+	std::unordered_set<QtNodes::ConnectionId> allConnectionIds(QtNodes::NodeId const nodeId) const override;
+	std::unordered_set<QtNodes::ConnectionId> connections(
+		QtNodes::NodeId nodeId,
+		QtNodes::PortType portType,
+		QtNodes::PortIndex index) const override;
+	bool connectionExists(QtNodes::ConnectionId const connectionId) const override;
+	QtNodes::NodeId addNode(QString const nodeType = QString()) override;
+	bool connectionPossible(QtNodes::ConnectionId const connectionId) const override;
+	void addConnection(QtNodes::ConnectionId const connectionId) override;
+	bool nodeExists(QtNodes::NodeId const nodeId) const override;
+	QVariant nodeData(QtNodes::NodeId nodeId, QtNodes::NodeRole role) const override;
+	bool setNodeData(QtNodes::NodeId nodeId, QtNodes::NodeRole role, QVariant value) override;
+	QVariant portData(
+		QtNodes::NodeId nodeId,
+		QtNodes::PortType portType,
+		QtNodes::PortIndex index,
+		QtNodes::PortRole role) const override;
+	bool setPortData(
+		QtNodes::NodeId nodeId,
+		QtNodes::PortType portType,
+		QtNodes::PortIndex index,
+		QVariant const &value,
+		QtNodes::PortRole role = QtNodes::PortRole::Data) override;
+	bool deleteConnection(QtNodes::ConnectionId const connectionId) override;
+	bool deleteNode(QtNodes::NodeId const nodeId) override;
+	QJsonObject saveNode(QtNodes::NodeId const nodeId) const override;
+	void loadNode(QJsonObject const &nodeJson) override;
+	bool loopsEnabled() const override { return true; }
+
+	// Blueprint domain accessors & mutations
+	const Core::TypeRegistry &types() const { return m_types; }
+	const Core::NodeCatalog &catalog() const { return m_catalog; }
+	const Core::BlueprintDocument &document() const { return m_doc; }
+	Core::BlueprintDocument &document() { return m_doc; }
+
+	QtNodes::NodeId addNodeWithProperties(
+		const QString &descriptorId,
+		const QPointF &pos,
+		const QJsonObject &properties);
+	void setNodeProperty(QtNodes::NodeId nodeId, const QString &key, const QJsonValue &val);
+	void setPinDefaultValue(QtNodes::NodeId nodeId, const QString &pinId, const QJsonValue &val);
+
+	QString addVariable(Core::VariableDecl decl);
+	bool updateVariable(const QString &varId, const Core::VariableDecl &updated);
+	bool removeVariable(const QString &varId);
+
+	void setClassSettings(const QString &className, const QString &namespaceName, const QString &baseClass);
+
+	void applyCompileDiagnostics(const std::vector<Codegen::CompileDiagnostic> &diagnostics);
+	void clearCompileDiagnostics();
+
+	void loadDocument(Core::BlueprintDocument doc);
+	void clearDocument();
+
+	int reloadExternalCatalogs(const QStringList &catalogDirs);
+	const QStringList &catalogSearchDirs() const { return m_catalogDirs; }
+
+	std::optional<Core::PinDescriptor> pinDescriptor(
+		QtNodes::NodeId nodeId,
+		QtNodes::PortType portType,
+		QtNodes::PortIndex index) const;
+	std::vector<Core::PinDescriptor> resolvedPins(QtNodes::NodeId nodeId, QtNodes::PortType portType) const;
+	QString pinDefaultDisplayText(QtNodes::NodeId nodeId, const Core::PinDescriptor &pin) const;
+	QString nodeCaption(QtNodes::NodeId nodeId) const;
+	QColor nodeHeaderColor(QtNodes::NodeId nodeId) const;
+
+Q_SIGNALS:
+	void variablesChanged();
+	void documentMetaChanged();
+	void catalogReloaded();
+
+private:
+	int findPortIndex(QtNodes::NodeId nodeId, QtNodes::PortType portType, const QString &pinId) const;
+	bool wouldCreateDataCycle(QtNodes::NodeId outNodeId, QtNodes::NodeId inNodeId) const;
+	void syncStylesFromRegistry();
+
+	Core::TypeRegistry m_types;
+	Core::NodeCatalog m_catalog;
+	Core::BlueprintDocument m_doc;
+	QStringList m_catalogDirs;
+	QHash<QtNodes::NodeId, QSize> m_nodeSizes;
+	QHash<QtNodes::NodeId, QtNodes::NodeValidationState> m_validationStates;
+};
+
+} // namespace LogicGraph::Editor

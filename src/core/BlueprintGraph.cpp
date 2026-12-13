@@ -77,6 +77,11 @@ quint64 FunctionGraph::nextId()
 	return m_nextId++;
 }
 
+quint64 FunctionGraph::allocateId()
+{
+	return nextId();
+}
+
 quint64 FunctionGraph::addNode(const QString &descriptorId, const QPointF &pos, const QJsonObject &properties)
 {
 	NodeInstance node;
@@ -84,6 +89,16 @@ quint64 FunctionGraph::addNode(const QString &descriptorId, const QPointF &pos, 
 	node.descriptorId = descriptorId;
 	node.position = pos;
 	node.properties = properties;
+	nodes.push_back(std::move(node));
+	return nodes.back().id;
+}
+
+quint64 FunctionGraph::restoreNode(NodeInstance node)
+{
+	if (node.id == 0 || findNode(node.id) != nullptr)
+		node.id = nextId();
+	else
+		m_nextId = std::max(m_nextId, node.id + 1);
 	nodes.push_back(std::move(node));
 	return nodes.back().id;
 }

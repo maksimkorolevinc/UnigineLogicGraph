@@ -1,0 +1,385 @@
+#include "BlueprintPainters.h"
+#include "BlueprintGraphModel.h"
+
+#include <QtNodes/AbstractNodeGeometry>
+#include <QtNodes/BasicGraphicsScene>
+#include <QtNodes/ConnectionIdUtils>
+#include <QtNodes/NodeData>
+#include <QtNodes/NodeDelegateModel>
+#include <QtNodes/NodeState>
+#include <QtNodes/internal/ConnectionGraphicsObject.hpp>
+#include <QtNodes/internal/ConnectionState.hpp>
+#include <QtNodes/internal/NodeGraphicsObject.hpp>
+
+#include <QFont>
+#include <QFontMetricsF>
+#include <QLinearGradient>
+#include <QPainterPath>
+#include <QPainterPathStroker>
+#include <QPolygonF>
+
+#include <cmath>
+
+namespace LogicGraph::Editor
+{
+
+namespace
+{
+
+QColor colorForType(const BlueprintGraphModel *model, const QString &typeId)
+{
+	if (model)
+	{
+		if (const Core::TypeDescriptor *td = model->types().findType(typeId))
+		{
+			if (td->isExec)
+				return QColor(248, 250, 252);
+			const QColor c(td->colorHex);
+			if (c.isValid())
+				return c;
+		}
+	}
+	if (typeId == QStringLiteral("core.exec"))
+		return QColor(248, 250, 252);
+	return QColor(154, 164, 180);
+}
+
+void drawExecArrow(QPainter *painter, const QPointF &center, double scale, bool filled, const QColor &color)
+{
+	const double hw = 5.4 * scale;
+	const double hh = 5.4 * scale;
+	QPolygonF poly;
+	poly << QPointF(center.x() - hw, center.y() - hh)
+		 << QPointF(center.x() + 0.5 * hw * 0.2, center.y() - hh)
+		 << QPointF(center.x() + hw, center.y())
+		 << QPointF(center.x() + 0.5 * hw * 0.2, center.y() + hh)
+		 << QPointF(center.x() - hw, center.y() + hh);
+
+	painter->save();
+	painter->setPen(QPen(color, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+	painter->setBrush(filled ? QBrush(color) : QBrush(QColor(24, 27, 33)));
+	painter->drawPolygon(poly);
+	painter->restore();
+}
+
+void drawDataPinCircle(QPainter *painter, const QPointF &center, double scale, bool filled, const QColor &color)
+{
+	const double r = 4.6 * scale;
+	painter->save();
+	painter->setPen(QPen(color, 1.6));
+	painter->setBrush(filled ? QBrush(color) : QBrush(QColor(24, 27, 33)));
+	painter->drawEllipse(center, r, r);
+	painter->restore();
+}
+
+QPainterPath buildCubicPath(QtNodes::ConnectionGraphicsObject const &cgo)
+{
+	const QPointF &in = cgo.endPoint(QtNodes::PortType::In);
+	const QPointF &out = cgo.endPoint(QtNodes::PortType::Out);
+	const auto c1c2 = cgo.pointsC1C2();
+
+	QPainterPath cubic(out);
+	cubic.cubicTo(c1c2.first, c1c2.second, in);
+	return cubic;
+}
+
+} // namespace
+
+void BlueprintNodePainter::paint(QPainter *painter, QtNodes::NodeGraphicsObject &ngo) const
+{
+	const auto *bpModel = dynamic_cast<const BlueprintGraphModel *>(&ngo.graphModel());
+	QtNodes::AbstractGraphModel &model = ngo.graphModel();
+	const QtNodes::NodeId nodeId = ngo.nodeId();
+	QtNodes::AbstractNodeGeometry &geometry = ngo.nodeScene()->nodeGeometry();
+	const QSize size = geometry.size(nodeId);
+	const QRectF boundary(0.0, 0.0, size.width(), size.height());
+	constexpr double kRadius = 6.0;
+
+	painter->save();
+	painter->setRenderHint(QPainter::Antialiasing, true);
+
+	// Soft drop shadow
+	{
+		painter->setPen(Qt::NoPen);
+		QColor shadow(8, 10, 14, 95);
+		painter->setBrush(shadow);
+		painter->drawRoundedRect(boundary.translated(3.0, 4.0).adjusted(-2.0, -2.0, 2.0, 2.0), kRadius + 2.0, kRadius + 2.0);
+	}
+
+	// Card body
+	QPainterPath cardPath;
+	cardPath.addRoundedRect(boundary, kRadius, kRadius);
+
+	const QColor headerColor = bpModel ? bpModel->nodeHeaderColor(nodeId) : QColor(54, 59, 70);
+	const QRectF capRect = geometry.captionRect(nodeId);
+	const double headerHeight = std::max(24.0, capRect.height() + 13.0);
+
+	painter->save();
+	painter->setClipPath(cardPath);
+	painter->fillRect(boundary, QColor(31, 35, 43, 242));
+
+	QLinearGradient headerGrad(0.0, 0.0, size.width(), headerHeight);
+	headerGrad.setColorAt(0.0, headerColor);
+	headerGrad.setColorAt(1.0, headerColor.darker(145));
+	painter->fillRect(QRectF(0.0, 0.0, size.width(), headerHeight), headerGrad);
+
+	// Subtle divider line beneath header
+	painter->setPen(QPen(QColor(255, 255, 255, 28), 1.0));
+	painter->drawLine(QPointF(0.0, headerHeight), QPointF(size.width(), headerHeight));
+	painter->restore();
+
+	// Border reflecting selection, hover, and validation diagnostics
+	QColor borderColor = ngo.isSelected() ? QColor(78, 168, 255) : QColor(68, 76, 92);
+	double borderWidth = ngo.isSelected() ? 2.2 : (ngo.nodeState().hovered() ? 1.9 : 1.2);
+	if (ngo.nodeState().hovered() && !ngo.isSelected())
+		borderColor = headerColor.lighter(155);
+
+	const QVariant valVar = model.nodeData(nodeId, QtNodes::NodeRole::ValidationState);
+	QtNodes::NodeValidationState valState;
+	if (valVar.canConvert<QtNodes::NodeValidationState>())
+		valState = valVar.value<QtNodes::NodeValidationState>();
+
+	if (valState._state == QtNodes::NodeValidationState::State::Error)
+	{
+		borderColor = QColor(232, 76, 76);
+		borderWidth = 2.2;
+	}
+	else if (valState._state == QtNodes::NodeValidationState::State::Warning)
+	{
+		borderColor = QColor(242, 184, 58);
+		borderWidth = 2.0;
+	}
+
+	painter->setPen(QPen(borderColor, borderWidth));
+	painter->setBrush(Qt::NoBrush);
+	painter->drawRoundedRect(boundary, kRadius, kRadius);
+
+	// Caption
+	if (model.nodeData(nodeId, QtNodes::NodeRole::CaptionVisible).toBool())
+	{
+		const QString caption = model.nodeData(nodeId, QtNodes::NodeRole::Caption).toString();
+		QFont capFont = painter->font();
+		capFont.setBold(true);
+		painter->setFont(capFont);
+		painter->setPen(QColor(244, 247, 252));
+		const QFontMetricsF fm(capFont);
+		const QRectF textBound = fm.boundingRect(caption);
+		const QPointF capPos = geometry.captionPosition(nodeId);
+		const double centerX = capPos.x() + capRect.width() * 0.5;
+		painter->drawText(QPointF(centerX - textBound.width() * 0.5, capPos.y()), caption);
+		capFont.setBold(false);
+		painter->setFont(capFont);
+	}
+
+	// Ports & labels
+	for (QtNodes::PortType portType : {QtNodes::PortType::Out, QtNodes::PortType::In})
+	{
+		const auto countRole = (portType == QtNodes::PortType::Out)
+			? QtNodes::NodeRole::OutPortCount
+			: QtNodes::NodeRole::InPortCount;
+		const unsigned int count = model.nodeData(nodeId, countRole).toUInt();
+
+		for (QtNodes::PortIndex portIndex = 0; portIndex < count; ++portIndex)
+		{
+			const QPointF p = geometry.portPosition(nodeId, portType, portIndex);
+			const auto dataType = model.portData(nodeId, portType, portIndex, QtNodes::PortRole::DataType)
+									  .value<QtNodes::NodeDataType>();
+			const bool connected = !model.connections(nodeId, portType, portIndex).empty();
+
+			double reactionScale = 1.0;
+			if (auto const *cgo = ngo.nodeState().connectionForReaction())
+			{
+				const QtNodes::PortType requiredPort = cgo->connectionState().requiredPort();
+				if (requiredPort == portType)
+				{
+					const QtNodes::ConnectionId candidate = QtNodes::makeCompleteConnectionId(
+						cgo->connectionId(),
+						nodeId,
+						portIndex);
+					const bool possible = model.connectionPossible(candidate);
+					QPointF cp = cgo->sceneTransform().map(cgo->endPoint(requiredPort));
+					cp = ngo.sceneTransform().inverted().map(cp);
+					const QPointF diff = cp - p;
+					const double dist = std::sqrt(QPointF::dotProduct(diff, diff));
+					if (possible)
+					{
+						constexpr double kThres = 40.0;
+						reactionScale = (dist < kThres) ? (1.75 - 0.75 * (dist / kThres)) : 1.0;
+					}
+					else
+					{
+						constexpr double kThres = 65.0;
+						reactionScale = (dist < kThres) ? (0.45 + 0.55 * (dist / kThres)) : 1.0;
+					}
+				}
+			}
+
+			const QColor pinColor = colorForType(bpModel, dataType.id);
+			const bool isExec = (dataType.id == QStringLiteral("core.exec"));
+			if (isExec)
+				drawExecArrow(painter, p, reactionScale, connected, pinColor);
+			else
+				drawDataPinCircle(painter, p, reactionScale, connected, pinColor);
+
+			const QString portCap = model.portData(nodeId, portType, portIndex, QtNodes::PortRole::Caption).toString();
+			if (!portCap.isEmpty())
+			{
+				const QPointF tp = geometry.portTextPosition(nodeId, portType, portIndex);
+				if (portType == QtNodes::PortType::In && !connected)
+				{
+					const int parenIdx = portCap.indexOf(QStringLiteral(" ("));
+					if (parenIdx > 0 && portCap.endsWith(QLatin1Char(')')))
+					{
+						const QString mainPart = portCap.left(parenIdx);
+						const QString valuePart = portCap.mid(parenIdx);
+						painter->setPen(QColor(218, 224, 236));
+						painter->drawText(tp, mainPart);
+						const double adv = QFontMetricsF(painter->font()).horizontalAdvance(mainPart);
+						painter->setPen(QColor(138, 166, 204));
+						painter->drawText(QPointF(tp.x() + adv, tp.y()), valuePart);
+						continue;
+					}
+				}
+
+				painter->setPen(connected ? QColor(238, 242, 248) : QColor(196, 204, 218));
+				painter->drawText(tp, portCap);
+			}
+		}
+	}
+
+	if (ngo.nodeState().connectionForReaction())
+		ngo.nodeState().resetConnectionForReaction();
+
+	// Validation badge
+	if (valState._state != QtNodes::NodeValidationState::State::Valid)
+	{
+		const QColor badgeColor = (valState._state == QtNodes::NodeValidationState::State::Error)
+			? QColor(232, 76, 76)
+			: QColor(242, 184, 58);
+		const QRectF badgeRect(size.width() - 16.0, -7.0, 15.0, 15.0);
+		painter->setPen(QPen(QColor(20, 22, 26), 1.4));
+		painter->setBrush(badgeColor);
+		painter->drawEllipse(badgeRect);
+
+		QFont f = painter->font();
+		f.setBold(true);
+		painter->setFont(f);
+		painter->setPen(QColor(255, 255, 255));
+		painter->drawText(badgeRect, Qt::AlignCenter, QStringLiteral("!"));
+	}
+
+	painter->restore();
+}
+
+void BlueprintConnectionPainter::paint(QPainter *painter, QtNodes::ConnectionGraphicsObject const &cgo) const
+{
+	const auto *bpModel = dynamic_cast<const BlueprintGraphModel *>(&cgo.graphModel());
+	const QtNodes::ConnectionState &state = cgo.connectionState();
+	const QPainterPath cubic = buildCubicPath(cgo);
+
+	painter->save();
+	painter->setRenderHint(QPainter::Antialiasing, true);
+
+	if (state.requiresPort() || state.frozen())
+	{
+		QColor draftColor(170, 180, 198);
+		const auto cid = cgo.connectionId();
+		if (bpModel)
+		{
+			if (cid.outNodeId != QtNodes::InvalidNodeId)
+			{
+				if (auto pin = bpModel->pinDescriptor(cid.outNodeId, QtNodes::PortType::Out, cid.outPortIndex))
+					draftColor = colorForType(bpModel, pin->typeId);
+			}
+			else if (cid.inNodeId != QtNodes::InvalidNodeId)
+			{
+				if (auto pin = bpModel->pinDescriptor(cid.inNodeId, QtNodes::PortType::In, cid.inPortIndex))
+					draftColor = colorForType(bpModel, pin->typeId);
+			}
+		}
+
+		QPen draftPen(draftColor, 2.2, Qt::DashLine, Qt::RoundCap);
+		painter->setPen(draftPen);
+		painter->setBrush(Qt::NoBrush);
+		painter->drawPath(cubic);
+		painter->restore();
+		return;
+	}
+
+	const auto cid = cgo.connectionId();
+	const auto outType = cgo.graphModel()
+							 .portData(cid.outNodeId, QtNodes::PortType::Out, cid.outPortIndex, QtNodes::PortRole::DataType)
+							 .value<QtNodes::NodeDataType>();
+	const auto inType = cgo.graphModel()
+							.portData(cid.inNodeId, QtNodes::PortType::In, cid.inPortIndex, QtNodes::PortRole::DataType)
+							.value<QtNodes::NodeDataType>();
+
+	const bool isExec = (outType.id == QStringLiteral("core.exec"));
+	const double baseWidth = isExec ? 3.2 : 2.4;
+
+	if (state.hovered() || cgo.isSelected())
+	{
+		const QColor halo = cgo.isSelected() ? QColor(255, 196, 76, 165) : QColor(162, 224, 255, 130);
+		painter->setPen(QPen(halo, baseWidth * 2.2, Qt::SolidLine, Qt::RoundCap));
+		painter->setBrush(Qt::NoBrush);
+		painter->drawPath(cubic);
+	}
+
+	QColor outColor = colorForType(bpModel, outType.id);
+	QColor inColor = colorForType(bpModel, inType.id);
+	if (cgo.isSelected())
+	{
+		outColor = outColor.lighter(125);
+		inColor = inColor.lighter(125);
+	}
+
+	if (outType.id == inType.id || isExec)
+	{
+		painter->setPen(QPen(outColor, baseWidth, Qt::SolidLine, Qt::RoundCap));
+		painter->setBrush(Qt::NoBrush);
+		painter->drawPath(cubic);
+	}
+	else
+	{
+		constexpr int kSegments = 40;
+		painter->setBrush(Qt::NoBrush);
+		for (int i = 0; i < kSegments; ++i)
+		{
+			const double t0 = static_cast<double>(i) / kSegments;
+			const double t1 = static_cast<double>(i + 1) / kSegments;
+			painter->setPen(QPen(i < kSegments / 2 ? outColor : inColor, baseWidth, Qt::SolidLine, Qt::RoundCap));
+			painter->drawLine(cubic.pointAtPercent(t0), cubic.pointAtPercent(t1));
+		}
+
+		// Clean auto-coercion diamond badge at midpoint
+		const QPointF mid = cubic.pointAtPercent(0.5);
+		QPolygonF diamond;
+		diamond << QPointF(mid.x(), mid.y() - 5.0)
+				<< QPointF(mid.x() + 5.0, mid.y())
+				<< QPointF(mid.x(), mid.y() + 5.0)
+				<< QPointF(mid.x() - 5.0, mid.y());
+		painter->setPen(QPen(QColor(22, 24, 29), 1.3));
+		painter->setBrush(inColor);
+		painter->drawPolygon(diamond);
+	}
+
+	painter->restore();
+}
+
+QPainterPath BlueprintConnectionPainter::getPainterStroke(QtNodes::ConnectionGraphicsObject const &cgo) const
+{
+	const QPainterPath cubic = buildCubicPath(cgo);
+	const QPointF &out = cgo.endPoint(QtNodes::PortType::Out);
+	QPainterPath result(out);
+	constexpr int kSegments = 20;
+	for (int i = 0; i < kSegments; ++i)
+	{
+		const double ratio = static_cast<double>(i + 1) / kSegments;
+		result.lineTo(cubic.pointAtPercent(ratio));
+	}
+	QPainterPathStroker stroker;
+	stroker.setWidth(11.0);
+	return stroker.createStroke(result);
+}
+
+} // namespace LogicGraph::Editor

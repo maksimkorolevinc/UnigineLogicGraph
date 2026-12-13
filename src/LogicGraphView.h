@@ -1,17 +1,23 @@
 #pragma once
 
+#include <QtNodes/Definitions>
 #include <QtNodes/GraphicsView>
 
+#include <QPoint>
 #include <QPointF>
+#include <QString>
 #include <QStringList>
 
 class QDragEnterEvent;
 class QDragMoveEvent;
 class QDropEvent;
 class QMimeData;
+class QMouseEvent;
 
 namespace LogicGraph
 {
+
+inline constexpr const char *kVariableMimeFormat = "application/x-logicgraph-variable";
 
 class LogicGraphView final : public QtNodes::GraphicsView
 {
@@ -23,13 +29,21 @@ public:
 
 Q_SIGNALS:
 	void nodeTypeDropped(const QString &nodeType, const QPointF &scenePos);
+	void variableDropped(const QString &variableId, const QPointF &scenePos);
 	void csharpFilesDropped(const QStringList &filePaths, const QPointF &scenePos);
 	void graphFileDropped(const QString &filePath);
+	void draftConnectionDroppedOnCanvas(
+		QtNodes::NodeId srcNodeId,
+		QtNodes::PortType srcPortType,
+		QtNodes::PortIndex srcPortIndex,
+		const QPointF &scenePos,
+		const QPoint &globalPos);
 
 protected:
 	void dragEnterEvent(QDragEnterEvent *event) override;
 	void dragMoveEvent(QDragMoveEvent *event) override;
 	void dropEvent(QDropEvent *event) override;
+	void mouseReleaseEvent(QMouseEvent *event) override;
 
 private:
 	static bool canAcceptMime(const QMimeData *mime);

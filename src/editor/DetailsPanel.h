@@ -1,0 +1,53 @@
+#pragma once
+
+#include <QtNodes/Definitions>
+
+#include <QJsonValue>
+#include <QString>
+#include <QWidget>
+
+#include <functional>
+
+class QScrollArea;
+
+namespace LogicGraph::Editor
+{
+
+class BlueprintGraphModel;
+
+class DetailsPanel final : public QWidget
+{
+	Q_OBJECT
+
+public:
+	explicit DetailsPanel(BlueprintGraphModel *model, QWidget *parent = nullptr);
+
+public Q_SLOTS:
+	void inspectNode(QtNodes::NodeId nodeId);
+	void inspectVariable(const QString &variableId);
+	void inspectClassSettings();
+	void refresh();
+
+private:
+	enum class Mode
+	{
+		ClassSettings,
+		Variable,
+		Node
+	};
+
+	void rebuildUi();
+	QWidget *createValueEditor(
+		const QString &typeId,
+		const QJsonValue &initialValue,
+		std::function<void(const QJsonValue &)> onChanged);
+
+	BlueprintGraphModel *m_model = nullptr;
+	QScrollArea *m_scroll = nullptr;
+	Mode m_mode = Mode::ClassSettings;
+	QtNodes::NodeId m_nodeId = QtNodes::InvalidNodeId;
+	QString m_variableId;
+	bool m_updatingFromUi = false;
+};
+
+} // namespace LogicGraph::Editor

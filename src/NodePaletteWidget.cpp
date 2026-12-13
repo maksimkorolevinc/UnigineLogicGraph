@@ -1,10 +1,12 @@
 #include "NodePaletteWidget.h"
+#include "editor/BlueprintGraphModel.h"
 
 #include <UnigineEngine.h>
 
 #include <QDir>
 #include <QDirIterator>
 #include <QFileInfo>
+#include <QHash>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMimeData>
@@ -16,15 +18,14 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
-#include <map>
-#include <vector>
 
 namespace LogicGraph
 {
 
 namespace
 {
-constexpr int kRoleNodeTypeName = Qt::UserRole + 1;
+
+constexpr int kRoleDescriptorId = Qt::UserRole + 1;
 constexpr int kRoleScriptPath = Qt::UserRole + 2;
 
 QIcon makeColorDotIcon(const QColor &color)
@@ -39,17 +40,32 @@ QIcon makeColorDotIcon(const QColor &color)
 	return QIcon(pm);
 }
 
-QColor colorForCategory(const QString &cat)
+bool filterTreeRecursive(QTreeWidgetItem *item, const QString &text)
 {
-	if (cat == QStringLiteral("Inputs")) return QColor(78, 178, 138);
-	if (cat == QStringLiteral("Math")) return QColor(84, 152, 224);
-	if (cat == QStringLiteral("Vector")) return QColor(72, 186, 214);
-	if (cat == QStringLiteral("Logic")) return QColor(168, 108, 216);
-	if (cat == QStringLiteral("String")) return QColor(204, 114, 178);
-	if (cat == QStringLiteral("Flow / C#")) return QColor(224, 92, 98);
-	if (cat == QStringLiteral("UNIGINE")) return QColor(232, 156, 68);
-	if (cat == QStringLiteral("Debug")) return QColor(92, 186, 198);
-	return QColor(160, 170, 184);
+	if (!item)
+		return false;
+
+	const QString descId = item->data(0, kRoleDescriptorId).toString();
+	if (!descId.isEmpty())
+	{
+		const bool match = text.isEmpty() ||
+			item->text(0).contains(text, Qt::CaseInsensitive) ||
+			descId.contains(text, Qt::CaseInsensitive) ||
+			item->toolTip(0).contains(text, Qt::CaseInsensitive);
+		item->setHidden(!match);
+		return match;
+	}
+
+	bool anyVisibleChild = false;
+	for (int i = 0; i < item->childCount(); ++i)
+	{
+		if (filterTreeRecursive(item->child(i), text))
+			anyVisibleChild = true;
+	}
+	item->setHidden(!anyVisibleChild);
+	if (anyVisibleChild && !text.isEmpty())
+		item->setExpanded(true);
+	return anyVisibleChild;
 }
 
 } // namespace
@@ -64,7 +80,7 @@ DraggableNodeTree::DraggableNodeTree(QWidget *parent)
 	setDragDropMode(QAbstractItemView::DragOnly);
 	setSelectionMode(QAbstractItemView::SingleSelection);
 	setIndentation(14);
-	setAnimated(true);
+	setUniformRowHeights(true);
 }
 
 QStringList DraggableNodeTree::mimeTypes() const
@@ -77,12 +93,12 @@ QMimeData *DraggableNodeTree::mimeData(const QList<QTreeWidgetItem *> &items) co
 	if (items.isEmpty())
 		return nullptr;
 
-	const QString nodeType = items.first()->data(0, kRoleNodeTypeName).toString();
-	if (nodeType.isEmpty())
+	const QString descId = items.first()->data(0, kRoleDescriptorId).toString();
+	if (descId.isEmpty())
 		return nullptr;
 
 	auto *mime = new QMimeData();
-	mime->setData(QString::fromLatin1(kNodeTypeMimeFormat), nodeType.toUtf8());
+	mime->setData(QString::fromLatin1(kNodeTypeMimeFormat), descId.toUtf8());
 	return mime;
 }
 
@@ -96,7 +112,7 @@ DraggableScriptTree::DraggableScriptTree(QWidget *parent)
 	setDragDropMode(QAbstractItemView::DragOnly);
 	setSelectionMode(QAbstractItemView::SingleSelection);
 	setIndentation(12);
-	setAnimated(true);
+	setUniformRowHeights(true);
 }
 
 QStringList DraggableScriptTree::mimeTypes() const
@@ -121,9 +137,10 @@ QMimeData *DraggableScriptTree::mimeData(const QList<QTreeWidgetItem *> &items) 
 // ---- NodePaletteWidget ----
 
 NodePaletteWidget::NodePaletteWidget(
-	std::shared_ptr<QtNodes::NodeDelegateModelRegistry> registry,
+	Editor::BlueprintGraphModel *model,
 	QWidget *parent)
 	: QWidget(parent)
+	, m_model(model)
 {
 	auto *rootLayout = new QVBoxLayout(this);
 	rootLayout->setContentsMargins(0, 0, 0, 0);
@@ -131,24 +148,20 @@ NodePaletteWidget::NodePaletteWidget(
 
 	m_tabs = new QTabWidget(this);
 
-	// --- Tab 1: Nodes ---
+	// --- Tab 1: Blueprint Nodes ---
 	auto *nodesTab = new QWidget(this);
 	auto *nodesLayout = new QVBoxLayout(nodesTab);
 	nodesLayout->setContentsMargins(6, 6, 6, 6);
 	nodesLayout->setSpacing(6);
 
 	m_nodeSearchBox = new QLineEdit(nodesTab);
-	m_nodeSearchBox->setPlaceholderText(QStringLiteral("Search nodes..."));
+	m_nodeSearchBox->setPlaceholderText(QStringLiteral("Search nodes (3200+ UNIGINE API)..."));
 	m_nodeSearchBox->setClearButtonEnabled(true);
 
 	m_nodeTree = new DraggableNodeTree(nodesTab);
 
-	auto *nodeHint = new QLabel(QStringLiteral("Drag onto canvas or double-click"), nodesTab);
-	nodeHint->setStyleSheet(QStringLiteral("QLabel { color: #848e9f; font-size: 10px; }"));
-
 	nodesLayout->addWidget(m_nodeSearchBox);
 	nodesLayout->addWidget(m_nodeTree, 1);
-	nodesLayout->addWidget(nodeHint);
 
 	// --- Tab 2: Project C# Scripts ---
 	auto *scriptsTab = new QWidget(this);
@@ -173,97 +186,103 @@ NodePaletteWidget::NodePaletteWidget(
 
 	m_scriptTree = new DraggableScriptTree(scriptsTab);
 
-	auto *scriptHint = new QLabel(
-		QStringLiteral("Drag or double-click any .cs file\nto convert it to a Logic Graph"),
-		scriptsTab);
-	scriptHint->setWordWrap(true);
-	scriptHint->setStyleSheet(QStringLiteral("QLabel { color: #848e9f; font-size: 10px; }"));
-
 	scriptsLayout->addLayout(scriptTopRow);
 	scriptsLayout->addWidget(m_scriptTree, 1);
-	scriptsLayout->addWidget(scriptHint);
 
 	m_tabs->addTab(nodesTab, QStringLiteral("Nodes"));
 	m_tabs->addTab(scriptsTab, QStringLiteral("Project C#"));
-
 	rootLayout->addWidget(m_tabs);
 
-	setMinimumWidth(210);
-	setMaximumWidth(320);
-
-	populateNodes(registry);
-	refreshProjectScripts();
-
 	connect(m_nodeSearchBox, &QLineEdit::textChanged, this, &NodePaletteWidget::onNodeFilterChanged);
-	connect(m_nodeTree, &QTreeWidget::itemDoubleClicked, this, &NodePaletteWidget::onNodeItemDoubleClicked);
 	connect(m_scriptSearchBox, &QLineEdit::textChanged, this, &NodePaletteWidget::onScriptFilterChanged);
+	connect(m_nodeTree, &QTreeWidget::itemDoubleClicked, this, &NodePaletteWidget::onNodeItemDoubleClicked);
 	connect(m_scriptTree, &QTreeWidget::itemDoubleClicked, this, &NodePaletteWidget::onScriptItemDoubleClicked);
+
+	if (m_model)
+		connect(m_model, &Editor::BlueprintGraphModel::catalogReloaded, this, &NodePaletteWidget::reloadCatalog);
+
+	populateNodes();
+	refreshProjectScripts();
 }
 
-void NodePaletteWidget::populateNodes(const std::shared_ptr<QtNodes::NodeDelegateModelRegistry> &registry)
+void NodePaletteWidget::reloadCatalog()
 {
+	populateNodes();
+	if (!m_nodeSearchBox->text().isEmpty())
+		onNodeFilterChanged(m_nodeSearchBox->text());
+}
+
+void NodePaletteWidget::populateNodes()
+{
+	m_nodeTree->setUpdatesEnabled(false);
 	m_nodeTree->clear();
-	if (!registry)
+
+	if (!m_model)
+	{
+		m_nodeTree->setUpdatesEnabled(true);
 		return;
-
-	std::map<QString, std::vector<QString>> byCategory;
-	for (const auto &entry : registry->registeredModelsCategoryAssociation())
-	{
-		byCategory[entry.second].push_back(entry.first);
 	}
 
-	const QStringList preferredOrder = {
-		QStringLiteral("Inputs"),
-		QStringLiteral("Math"),
-		QStringLiteral("Vector"),
-		QStringLiteral("Logic"),
-		QStringLiteral("String"),
-		QStringLiteral("Flow / C#"),
-		QStringLiteral("UNIGINE"),
-		QStringLiteral("Debug")
+	QHash<QString, QTreeWidgetItem *> groupCache;
+	auto getOrCreateGroup = [&](const QString &categoryPath) -> QTreeWidgetItem * {
+		const QStringList parts = categoryPath.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+		if (parts.isEmpty())
+			return nullptr;
+
+		QString acc;
+		QTreeWidgetItem *parent = nullptr;
+		for (const QString &part : parts)
+		{
+			acc = acc.isEmpty() ? part : (acc + QLatin1Char('/') + part);
+			if (groupCache.contains(acc))
+			{
+				parent = groupCache.value(acc);
+				continue;
+			}
+			auto *item = parent ? new QTreeWidgetItem(parent) : new QTreeWidgetItem(m_nodeTree);
+			item->setText(0, part);
+			item->setFlags(Qt::ItemIsEnabled);
+			QFont f = item->font(0);
+			f.setBold(true);
+			item->setFont(0, f);
+			groupCache.insert(acc, item);
+			parent = item;
+		}
+		return parent;
 	};
 
-	auto addCategoryGroup = [&](const QString &category, std::vector<QString> &names) {
-		std::sort(names.begin(), names.end(), [](const QString &a, const QString &b) {
-			return a.compare(b, Qt::CaseInsensitive) < 0;
-		});
-
-		const QColor catColor = colorForCategory(category);
-		auto *catItem = new QTreeWidgetItem(m_nodeTree);
-		catItem->setText(0, QStringLiteral("%1 (%2)").arg(category).arg(names.size()));
-		catItem->setIcon(0, makeColorDotIcon(catColor));
-		catItem->setForeground(0, QBrush(catColor.lighter(120)));
-		catItem->setFlags(catItem->flags() & ~(Qt::ItemIsDragEnabled | Qt::ItemIsSelectable));
-		QFont boldFont = catItem->font(0);
-		boldFont.setBold(true);
-		catItem->setFont(0, boldFont);
-
-		for (const QString &nodeName : names)
-		{
-			auto *nodeItem = new QTreeWidgetItem(catItem);
-			nodeItem->setText(0, nodeName);
-			nodeItem->setData(0, kRoleNodeTypeName, nodeName);
-			nodeItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsDragEnabled);
-		}
-	};
-
-	QSet<QString> added;
-	for (const QString &cat : preferredOrder)
+	for (const Core::NodeDescriptor *desc : m_model->catalog().allNodes())
 	{
-		auto it = byCategory.find(cat);
-		if (it != byCategory.end())
-		{
-			addCategoryGroup(cat, it->second);
-			added.insert(cat);
-		}
-	}
-	for (auto &[cat, names] : byCategory)
-	{
-		if (!added.contains(cat))
-			addCategoryGroup(cat, names);
+		if (!desc)
+			continue;
+		if (desc->id == QStringLiteral("core.var.get") || desc->id == QStringLiteral("core.var.set"))
+			continue;
+
+		const QString cat = desc->category.isEmpty() ? QStringLiteral("Misc") : desc->category;
+		QTreeWidgetItem *group = getOrCreateGroup(cat);
+		auto *leaf = group ? new QTreeWidgetItem(group) : new QTreeWidgetItem(m_nodeTree);
+		leaf->setText(0, desc->title);
+		if (!desc->tooltip.isEmpty())
+			leaf->setToolTip(0, desc->tooltip);
+		const QColor dotColor = desc->headerColorHex.isEmpty() ? QColor(120, 140, 168) : QColor(desc->headerColorHex);
+		leaf->setIcon(0, makeColorDotIcon(dotColor));
+		leaf->setData(0, kRoleDescriptorId, desc->id);
+		leaf->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsDragEnabled);
 	}
 
-	m_nodeTree->expandAll();
+	// Keep core categories open and large UNIGINE/* API subtree collapsed by default
+	for (int i = 0; i < m_nodeTree->topLevelItemCount(); ++i)
+	{
+		QTreeWidgetItem *top = m_nodeTree->topLevelItem(i);
+		const QString name = top->text(0);
+		top->setExpanded(
+			name == QStringLiteral("Events") ||
+			name == QStringLiteral("Flow Control") ||
+			name == QStringLiteral("Math") ||
+			name == QStringLiteral("Logic"));
+	}
+
+	m_nodeTree->setUpdatesEnabled(true);
 }
 
 void NodePaletteWidget::refreshProjectScripts()
@@ -301,8 +320,6 @@ void NodePaletteWidget::refreshProjectScripts()
 	{
 		QDir rootDir(root);
 		const QString rootLabel = rootDir.dirName();
-		QTreeWidgetItem *groupItem = nullptr;
-
 		QDirIterator it(root, {QStringLiteral("*.cs")}, QDir::Files, QDirIterator::Subdirectories);
 		QList<QPair<QString, QString>> found;
 		while (it.hasNext())
@@ -324,7 +341,7 @@ void NodePaletteWidget::refreshProjectScripts()
 
 		if (!found.isEmpty())
 		{
-			groupItem = new QTreeWidgetItem(m_scriptTree);
+			auto *groupItem = new QTreeWidgetItem(m_scriptTree);
 			groupItem->setText(0, QStringLiteral("%1/ (%2)").arg(rootLabel).arg(found.size()));
 			groupItem->setFlags(groupItem->flags() & ~(Qt::ItemIsDragEnabled | Qt::ItemIsSelectable));
 			QFont bf = groupItem->font(0);
@@ -355,22 +372,11 @@ void NodePaletteWidget::refreshProjectScripts()
 
 void NodePaletteWidget::onNodeFilterChanged(const QString &text)
 {
+	m_nodeTree->setUpdatesEnabled(false);
+	const QString trimmed = text.trimmed();
 	for (int i = 0; i < m_nodeTree->topLevelItemCount(); ++i)
-	{
-		QTreeWidgetItem *catItem = m_nodeTree->topLevelItem(i);
-		bool anyVisible = false;
-		for (int j = 0; j < catItem->childCount(); ++j)
-		{
-			QTreeWidgetItem *child = catItem->child(j);
-			const bool match = text.isEmpty() || child->text(0).contains(text, Qt::CaseInsensitive);
-			child->setHidden(!match);
-			if (match)
-				anyVisible = true;
-		}
-		catItem->setHidden(!anyVisible);
-		if (anyVisible)
-			catItem->setExpanded(true);
-	}
+		filterTreeRecursive(m_nodeTree->topLevelItem(i), trimmed);
+	m_nodeTree->setUpdatesEnabled(true);
 }
 
 void NodePaletteWidget::onScriptFilterChanged(const QString &text)
@@ -399,9 +405,9 @@ void NodePaletteWidget::onNodeItemDoubleClicked(QTreeWidgetItem *item, int)
 {
 	if (!item)
 		return;
-	const QString nodeType = item->data(0, kRoleNodeTypeName).toString();
-	if (!nodeType.isEmpty())
-		Q_EMIT nodeDoubleClicked(nodeType);
+	const QString descId = item->data(0, kRoleDescriptorId).toString();
+	if (!descId.isEmpty())
+		Q_EMIT nodeDoubleClicked(descId);
 }
 
 void NodePaletteWidget::onScriptItemDoubleClicked(QTreeWidgetItem *item, int)

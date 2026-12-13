@@ -1,0 +1,80 @@
+{
+  "schemaVersion": 2,
+  "className": "SampleBlueprintMover",
+  "baseClass": "Component",
+  "variables": [
+    {
+      "id": "var_speed",
+      "name": "speed",
+      "typeId": "core.float",
+      "defaultValue": 3.5,
+      "showInEditor": true,
+      "category": "Movement",
+      "tooltip": "Units per second"
+    },
+    {
+      "id": "var_active",
+      "name": "isActive",
+      "typeId": "core.bool",
+      "defaultValue": true,
+      "showInEditor": true,
+      "category": "Movement"
+    },
+    {
+      "id": "var_axis",
+      "name": "moveAxis",
+      "typeId": "unigine.vec3",
+      "defaultValue": [0.0, 1.0, 0.0],
+      "showInEditor": true,
+      "category": "Movement"
+    },
+    {
+      "id": "var_pulses",
+      "name": "pulseCount",
+      "typeId": "core.int",
+      "defaultValue": 3,
+      "showInEditor": true,
+      "category": "Effects"
+    }
+  ],
+  "graphs": [
+    {
+      "id": "event_graph",
+      "name": "EventGraph",
+      "isEventGraph": true,
+      "nodes": [
+        { "id": 1, "descriptorId": "core.event.init", "position": { "x": -420, "y": -260 }, "properties": { "methodName": "Init" } },
+        { "id": 2, "descriptorId": "core.flow.for_loop", "position": { "x": -120, "y": -260 } },
+        { "id": 3, "descriptorId": "core.var.get", "position": { "x": -420, "y": -140 }, "properties": { "variableId": "var_pulses" } },
+        { "id": 4, "descriptorId": "core.math.sub_int", "position": { "x": -260, "y": -140 }, "pinDefaultValues": { "b": 1 } },
+        { "id": 5, "descriptorId": "core.string.concat", "position": { "x": 160, "y": -140 }, "pinDefaultValues": { "a": "Pulse #", "separator": "" } },
+        { "id": 6, "descriptorId": "unigine.debug.log_message", "position": { "x": 420, "y": -260 } },
+        { "id": 7, "descriptorId": "core.event.update", "position": { "x": -420, "y": 60 }, "properties": { "methodName": "Update" } },
+        { "id": 8, "descriptorId": "core.flow.branch", "position": { "x": -140, "y": 60 } },
+        { "id": 9, "descriptorId": "core.var.get", "position": { "x": -420, "y": 170 }, "properties": { "variableId": "var_active" } },
+        { "id": 10, "descriptorId": "core.var.get", "position": { "x": -420, "y": 260 }, "properties": { "variableId": "var_speed" } },
+        { "id": 11, "descriptorId": "unigine.game.ifps", "position": { "x": -420, "y": 340 } },
+        { "id": 12, "descriptorId": "core.math.mul_float", "position": { "x": -160, "y": 290 } },
+        { "id": 13, "descriptorId": "core.var.get", "position": { "x": -160, "y": 410 }, "properties": { "variableId": "var_axis" } },
+        { "id": 14, "descriptorId": "core.vec3.scale", "position": { "x": 110, "y": 320 } },
+        { "id": 15, "descriptorId": "unigine.node.world_translate", "position": { "x": 380, "y": 60 } }
+      ],
+      "wires": [
+        { "id": 16, "fromNodeId": 1, "fromPinId": "exec", "toNodeId": 2, "toPinId": "exec" },
+        { "id": 17, "fromNodeId": 3, "fromPinId": "value", "toNodeId": 4, "toPinId": "a" },
+        { "id": 18, "fromNodeId": 4, "fromPinId": "result", "toNodeId": 2, "toPinId": "last" },
+        { "id": 19, "fromNodeId": 2, "fromPinId": "body", "toNodeId": 6, "toPinId": "exec" },
+        { "id": 20, "fromNodeId": 2, "fromPinId": "index", "toNodeId": 5, "toPinId": "b" },
+        { "id": 21, "fromNodeId": 5, "fromPinId": "result", "toNodeId": 6, "toPinId": "message" },
+        { "id": 22, "fromNodeId": 7, "fromPinId": "exec", "toNodeId": 8, "toPinId": "exec" },
+        { "id": 23, "fromNodeId": 9, "fromPinId": "value", "toNodeId": 8, "toPinId": "condition" },
+        { "id": 24, "fromNodeId": 8, "fromPinId": "true", "toNodeId": 15, "toPinId": "exec" },
+        { "id": 25, "fromNodeId": 10, "fromPinId": "value", "toNodeId": 12, "toPinId": "a" },
+        { "id": 26, "fromNodeId": 11, "fromPinId": "ifps", "toNodeId": 12, "toPinId": "b" },
+        { "id": 27, "fromNodeId": 13, "fromPinId": "value", "toNodeId": 14, "toPinId": "vec" },
+        { "id": 28, "fromNodeId": 12, "fromPinId": "result", "toNodeId": 14, "toPinId": "scale" },
+        { "id": 29, "fromNodeId": 14, "fromPinId": "result", "toNodeId": 15, "toPinId": "delta" }
+      ]
+    }
+  ]
+}

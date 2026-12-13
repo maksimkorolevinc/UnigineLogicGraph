@@ -1,16 +1,17 @@
 #pragma once
 
-#include <QtNodes/NodeDelegateModelRegistry>
-
 #include <QLineEdit>
 #include <QTabWidget>
 #include <QTreeWidget>
 #include <QWidget>
 
-#include <memory>
-
 namespace LogicGraph
 {
+
+namespace Editor
+{
+class BlueprintGraphModel;
+}
 
 inline constexpr const char *kNodeTypeMimeFormat = "application/x-logicgraph-node-type";
 
@@ -42,14 +43,15 @@ class NodePaletteWidget final : public QWidget
 
 public:
 	explicit NodePaletteWidget(
-		std::shared_ptr<QtNodes::NodeDelegateModelRegistry> registry,
+		Editor::BlueprintGraphModel *model,
 		QWidget *parent = nullptr);
 
 public Q_SLOTS:
+	void reloadCatalog();
 	void refreshProjectScripts();
 
 Q_SIGNALS:
-	void nodeDoubleClicked(const QString &nodeTypeName);
+	void nodeDoubleClicked(const QString &descriptorId);
 	void scriptDoubleClicked(const QString &scriptFilePath);
 
 private Q_SLOTS:
@@ -59,9 +61,9 @@ private Q_SLOTS:
 	void onScriptItemDoubleClicked(QTreeWidgetItem *item, int column);
 
 private:
-	void populateNodes(const std::shared_ptr<QtNodes::NodeDelegateModelRegistry> &registry);
+	void populateNodes();
 
-private:
+	Editor::BlueprintGraphModel *m_model = nullptr;
 	QTabWidget *m_tabs = nullptr;
 	QLineEdit *m_nodeSearchBox = nullptr;
 	DraggableNodeTree *m_nodeTree = nullptr;

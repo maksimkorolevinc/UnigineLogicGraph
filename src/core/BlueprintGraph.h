@@ -65,9 +65,11 @@ public:
 	std::vector<CommentBox> comments;
 
 	quint64 addNode(const QString &descriptorId, const QPointF &pos = QPointF(), const QJsonObject &properties = {});
+	quint64 restoreNode(NodeInstance node);
 	bool removeNode(quint64 nodeId);
 	quint64 addWire(quint64 fromNodeId, const QString &fromPinId, quint64 toNodeId, const QString &toPinId);
 	bool removeWire(quint64 wireId);
+	quint64 allocateId();
 
 	NodeInstance *findNode(quint64 nodeId);
 	const NodeInstance *findNode(quint64 nodeId) const;

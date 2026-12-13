@@ -2,7 +2,6 @@
 
 #include <QtNodes/ConnectionStyle>
 #include <QtNodes/GraphicsViewStyle>
-#include <QtNodes/NodeDelegateModel>
 #include <QtNodes/NodeStyle>
 
 namespace LogicGraph
@@ -13,9 +12,9 @@ void applyUnigineDarkGraphStyle()
 	QtNodes::GraphicsViewStyle::setStyle(QStringLiteral(R"(
 {
   "GraphicsViewStyle": {
-    "BackgroundColor": [28, 30, 35],
-    "FineGridColor": [38, 41, 48],
-    "CoarseGridColor": [20, 22, 26]
+    "BackgroundColor": [26, 28, 34],
+    "FineGridColor": [36, 39, 46],
+    "CoarseGridColor": [18, 20, 24]
   }
 }
 )"));
@@ -55,61 +54,13 @@ void applyUnigineDarkGraphStyle()
     "SelectedColor": [255, 196, 76],
     "SelectedHaloColor": [255, 152, 0],
     "HoveredColor": [162, 224, 255],
-    "LineWidth": 2.8,
+    "LineWidth": 2.6,
     "ConstructionLineWidth": 2.0,
-    "PointDiameter": 9.8,
+    "PointDiameter": 9.0,
     "UseDataDefinedColors": true
   }
 }
 )"));
-}
-
-void applyCategoryNodeStyle(QtNodes::NodeDelegateModel *model, NodeVisualCategory category)
-{
-	if (!model)
-		return;
-
-	QtNodes::NodeStyle style = model->nodeStyle();
-	switch (category)
-	{
-	case NodeVisualCategory::Input:
-		style.GradientColor0 = QColor(42, 86, 72);
-		style.NormalBoundaryColor = QColor(72, 146, 118);
-		break;
-	case NodeVisualCategory::Math:
-		style.GradientColor0 = QColor(42, 74, 108);
-		style.NormalBoundaryColor = QColor(74, 132, 192);
-		break;
-	case NodeVisualCategory::Vector:
-		style.GradientColor0 = QColor(42, 92, 114);
-		style.NormalBoundaryColor = QColor(74, 158, 188);
-		break;
-	case NodeVisualCategory::Logic:
-		style.GradientColor0 = QColor(88, 56, 112);
-		style.NormalBoundaryColor = QColor(148, 96, 186);
-		break;
-	case NodeVisualCategory::String:
-		style.GradientColor0 = QColor(102, 58, 92);
-		style.NormalBoundaryColor = QColor(172, 98, 154);
-		break;
-	case NodeVisualCategory::FlowEvent:
-		style.GradientColor0 = QColor(126, 42, 48);
-		style.NormalBoundaryColor = QColor(204, 78, 86);
-		break;
-	case NodeVisualCategory::FlowControl:
-		style.GradientColor0 = QColor(62, 68, 92);
-		style.NormalBoundaryColor = QColor(118, 130, 174);
-		break;
-	case NodeVisualCategory::Unigine:
-		style.GradientColor0 = QColor(118, 76, 36);
-		style.NormalBoundaryColor = QColor(208, 138, 62);
-		break;
-	case NodeVisualCategory::Debug:
-		style.GradientColor0 = QColor(44, 78, 84);
-		style.NormalBoundaryColor = QColor(82, 148, 160);
-		break;
-	}
-	model->setNodeStyle(style);
 }
 
 QString logicGraphWindowStylesheet()
@@ -155,7 +106,6 @@ QToolButton:checked {
 }
 QSplitter::handle {
 	background-color: #16181d;
-	width: 2px;
 }
 QSplitter::handle:hover {
 	background-color: #4d90df;
@@ -181,18 +131,25 @@ QTabBar::tab:selected {
 QTabBar::tab:hover:!selected {
 	color: #d0d7e3;
 }
-QLineEdit {
+QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {
 	background-color: #191c21;
 	color: #e4e9f2;
 	border: 1px solid #353b47;
 	border-radius: 4px;
-	padding: 4px 7px;
+	padding: 3px 6px;
 	font-size: 11px;
 }
-QLineEdit:focus {
+QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {
 	border-color: #4d90df;
 }
-QTreeWidget {
+QScrollArea {
+	background-color: #22262d;
+	border: none;
+}
+QScrollArea > QWidget > QWidget {
+	background-color: #22262d;
+}
+QTreeWidget, QListWidget {
 	background-color: #1e2127;
 	color: #d6dce6;
 	border: 1px solid #2d323c;
@@ -200,14 +157,14 @@ QTreeWidget {
 	outline: none;
 	font-size: 11px;
 }
-QTreeWidget::item {
+QTreeWidget::item, QListWidget::item {
 	padding: 3px 4px;
 	border-radius: 3px;
 }
-QTreeWidget::item:hover {
+QTreeWidget::item:hover, QListWidget::item:hover {
 	background-color: #2c3340;
 }
-QTreeWidget::item:selected {
+QTreeWidget::item:selected, QListWidget::item:selected {
 	background-color: #2d5584;
 	color: #ffffff;
 }
@@ -225,6 +182,10 @@ QPushButton:hover {
 }
 QPushButton:pressed {
 	background-color: #242831;
+}
+QCheckBox {
+	color: #dce2ec;
+	font-size: 11px;
 }
 QFrame#LogicGraphStatusBar {
 	background-color: #23272f;

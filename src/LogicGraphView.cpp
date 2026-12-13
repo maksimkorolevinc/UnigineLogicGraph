@@ -1,6 +1,12 @@
 #include "LogicGraphView.h"
 #include "NodePaletteWidget.h"
 
+#include <QtNodes/AbstractGraphModel>
+#include <QtNodes/BasicGraphicsScene>
+#include <QtNodes/internal/ConnectionGraphicsObject.hpp>
+#include <QtNodes/internal/ConnectionState.hpp>
+#include <QtNodes/internal/locateNode.hpp>
+
 #include <UnigineEngine.h>
 #include <UnigineFileSystem.h>
 #include <UnigineGUID.h>
@@ -18,8 +24,10 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QMimeData>
+#include <QMouseEvent>
 #include <QRegularExpression>
 #include <QSet>
+#include <QTimer>
 #include <QUrl>
 
 #include <cstring>
@@ -521,8 +529,11 @@ bool LogicGraphView::canAcceptMime(const QMimeData *mime)
 	if (!mime)
 		return false;
 
-	if (mime->hasFormat(QString::fromLatin1(kNodeTypeMimeFormat)))
+	if (mime->hasFormat(QString::fromLatin1(kNodeTypeMimeFormat)) ||
+		mime->hasFormat(QString::fromLatin1(kVariableMimeFormat)))
+	{
 		return true;
+	}
 
 	for (const QString &fmt : mime->formats())
 	{
@@ -588,13 +599,23 @@ void LogicGraphView::dropEvent(QDropEvent *event)
 
 	const QPointF scenePos = mapToScene(event->position().toPoint());
 
-	// 1. Node dragged from our left Node Palette
+	// 1. Node or variable dragged from our left panels
 	if (mime->hasFormat(QString::fromLatin1(kNodeTypeMimeFormat)))
 	{
 		const QString nodeType = QString::fromUtf8(mime->data(QString::fromLatin1(kNodeTypeMimeFormat)));
 		if (!nodeType.isEmpty())
 		{
 			Q_EMIT nodeTypeDropped(nodeType, scenePos);
+			event->acceptProposedAction();
+			return;
+		}
+	}
+	if (mime->hasFormat(QString::fromLatin1(kVariableMimeFormat)))
+	{
+		const QString varId = QString::fromUtf8(mime->data(QString::fromLatin1(kVariableMimeFormat)));
+		if (!varId.isEmpty())
+		{
+			Q_EMIT variableDropped(varId, scenePos);
 			event->acceptProposedAction();
 			return;
 		}
@@ -647,6 +668,71 @@ void LogicGraphView::dropEvent(QDropEvent *event)
 	}
 
 	QtNodes::GraphicsView::dropEvent(event);
+}
+
+void LogicGraphView::mouseReleaseEvent(QMouseEvent *event)
+{
+	QtNodes::NodeId draftNodeId = QtNodes::InvalidNodeId;
+	QtNodes::PortType draftPortType = QtNodes::PortType::None;
+	QtNodes::PortIndex draftPortIndex = QtNodes::InvalidPortIndex;
+	size_t connCountBefore = 0;
+	bool hadDraft = false;
+
+	auto *basicScene = dynamic_cast<QtNodes::BasicGraphicsScene *>(scene());
+	if (event && event->button() == Qt::LeftButton && basicScene)
+	{
+		for (QGraphicsItem *item : basicScene->items())
+		{
+			if (auto *cgo = qgraphicsitem_cast<QtNodes::ConnectionGraphicsObject *>(item))
+			{
+				const QtNodes::PortType reqPort = cgo->connectionState().requiredPort();
+				if (reqPort != QtNodes::PortType::None)
+				{
+					const QtNodes::ConnectionId cid = cgo->connectionId();
+					if (reqPort == QtNodes::PortType::In && cid.outNodeId != QtNodes::InvalidNodeId)
+					{
+						draftNodeId = cid.outNodeId;
+						draftPortType = QtNodes::PortType::Out;
+						draftPortIndex = cid.outPortIndex;
+						hadDraft = true;
+					}
+					else if (reqPort == QtNodes::PortType::Out && cid.inNodeId != QtNodes::InvalidNodeId)
+					{
+						draftNodeId = cid.inNodeId;
+						draftPortType = QtNodes::PortType::In;
+						draftPortIndex = cid.inPortIndex;
+						hadDraft = true;
+					}
+					break;
+				}
+			}
+		}
+
+		if (hadDraft)
+		{
+			for (QtNodes::NodeId id : basicScene->graphModel().allNodeIds())
+				connCountBefore += basicScene->graphModel().allConnectionIds(id).size();
+		}
+	}
+
+	QtNodes::GraphicsView::mouseReleaseEvent(event);
+
+	if (hadDraft && event && basicScene)
+	{
+		size_t connCountAfter = 0;
+		for (QtNodes::NodeId id : basicScene->graphModel().allNodeIds())
+			connCountAfter += basicScene->graphModel().allConnectionIds(id).size();
+
+		const QPointF scenePos = mapToScene(event->pos());
+		const QPoint globalPos = event->globalPosition().toPoint();
+		if (connCountAfter == connCountBefore &&
+			QtNodes::locateNodeAt(scenePos, *basicScene, transform()) == nullptr)
+		{
+			QTimer::singleShot(0, this, [this, draftNodeId, draftPortType, draftPortIndex, scenePos, globalPos]() {
+				Q_EMIT draftConnectionDroppedOnCanvas(draftNodeId, draftPortType, draftPortIndex, scenePos, globalPos);
+			});
+		}
+	}
 }
 
 } // namespace LogicGraph

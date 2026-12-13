@@ -1,0 +1,388 @@
+#include "BlueprintGraphicsScene.h"
+#include "BlueprintGraphModel.h"
+#include "BlueprintPainters.h"
+
+#include <QtNodes/UndoCommands>
+
+#include <QEvent>
+#include <QKeyEvent>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMenu>
+#include <QPainter>
+#include <QPixmap>
+#include <QTimer>
+#include <QTreeWidget>
+#include <QUndoStack>
+#include <QVBoxLayout>
+#include <QWidgetAction>
+
+#include <algorithm>
+#include <map>
+#include <vector>
+
+namespace LogicGraph::Editor
+{
+
+namespace
+{
+
+constexpr int kRoleDescriptorId = Qt::UserRole + 1;
+constexpr int kRoleVariableId = Qt::UserRole + 2;
+constexpr int kMaxDisplayedMenuNodes = 220;
+
+QIcon makeDotIcon(const QColor &color)
+{
+	QPixmap pm(10, 10);
+	pm.fill(Qt::transparent);
+	QPainter p(&pm);
+	p.setRenderHint(QPainter::Antialiasing, true);
+	p.setPen(Qt::NoPen);
+	p.setBrush(color);
+	p.drawEllipse(1, 1, 8, 8);
+	return QIcon(pm);
+}
+
+bool isTopLevelExpandedByDefault(const QString &catPath)
+{
+	return catPath == QStringLiteral("Events") ||
+		catPath == QStringLiteral("Flow Control") ||
+		catPath == QStringLiteral("Variables") ||
+		catPath.startsWith(QStringLiteral("Math"));
+}
+
+class SearchBoxEnterFilter final : public QObject
+{
+public:
+	SearchBoxEnterFilter(QTreeWidget *tree, std::function<void()> onActivate, QObject *parent)
+		: QObject(parent)
+		, m_tree(tree)
+		, m_onActivate(std::move(onActivate))
+	{
+	}
+
+protected:
+	bool eventFilter(QObject *, QEvent *event) override
+	{
+		if (event->type() == QEvent::KeyPress)
+		{
+			auto *ke = static_cast<QKeyEvent *>(event);
+			if (ke->key() == Qt::Key_Return || ke->key() == Qt::Key_Enter)
+			{
+				m_onActivate();
+				return true;
+			}
+			if (ke->key() == Qt::Key_Down && m_tree)
+			{
+				m_tree->setFocus();
+				return true;
+			}
+		}
+		return false;
+	}
+
+private:
+	QTreeWidget *m_tree = nullptr;
+	std::function<void()> m_onActivate;
+};
+
+} // namespace
+
+BlueprintGraphicsScene::BlueprintGraphicsScene(BlueprintGraphModel &graphModel, QObject *parent)
+	: QtNodes::BasicGraphicsScene(graphModel, parent)
+	, m_bpModel(graphModel)
+{
+	setNodePainter(std::make_unique<BlueprintNodePainter>());
+	setConnectionPainter(std::make_unique<BlueprintConnectionPainter>());
+	setGroupingEnabled(true);
+}
+
+QMenu *BlueprintGraphicsScene::createSceneMenu(QPointF const scenePos)
+{
+	return buildActionMenu(scenePos, QtNodes::InvalidNodeId, QtNodes::PortType::None, QtNodes::InvalidPortIndex);
+}
+
+void BlueprintGraphicsScene::showContextSensitiveMenu(
+	QPointF const scenePos,
+	QPoint const globalPos,
+	QtNodes::NodeId srcNodeId,
+	QtNodes::PortType srcPortType,
+	QtNodes::PortIndex srcPortIndex)
+{
+	if (QMenu *menu = buildActionMenu(scenePos, srcNodeId, srcPortType, srcPortIndex))
+		menu->exec(globalPos);
+}
+
+QMenu *BlueprintGraphicsScene::buildActionMenu(
+	QPointF const scenePos,
+	QtNodes::NodeId srcNodeId,
+	QtNodes::PortType srcPortType,
+	QtNodes::PortIndex srcPortIndex)
+{
+	Core::TypeId fromOutType;
+	Core::TypeId toInType;
+	QString headerText = QStringLiteral("All Actions");
+
+	if (srcNodeId != QtNodes::InvalidNodeId && srcPortType != QtNodes::PortType::None)
+	{
+		if (auto pin = m_bpModel.pinDescriptor(srcNodeId, srcPortType, srcPortIndex))
+		{
+			const Core::TypeDescriptor *td = m_bpModel.types().findType(pin->typeId);
+			const QString typeLabel = td ? td->displayName : pin->typeId;
+			if (srcPortType == QtNodes::PortType::Out)
+			{
+				fromOutType = pin->typeId;
+				headerText = QStringLiteral("Actions accepting %1").arg(typeLabel);
+			}
+			else
+			{
+				toInType = pin->typeId;
+				headerText = QStringLiteral("Actions providing %1").arg(typeLabel);
+			}
+		}
+	}
+
+	auto *menu = new QMenu();
+	menu->setAttribute(Qt::WA_DeleteOnClose);
+
+	auto *container = new QWidget(menu);
+	container->setMinimumSize(340, 380);
+	auto *layout = new QVBoxLayout(container);
+	layout->setContentsMargins(6, 6, 6, 6);
+	layout->setSpacing(6);
+
+	auto *headerLabel = new QLabel(headerText, container);
+	headerLabel->setStyleSheet(QStringLiteral("QLabel { color: #8fa4c4; font-size: 11px; font-weight: 600; }"));
+
+	auto *searchBox = new QLineEdit(container);
+	searchBox->setPlaceholderText(QStringLiteral("Search Blueprint actions..."));
+	searchBox->setClearButtonEnabled(true);
+
+	auto *tree = new QTreeWidget(container);
+	tree->setHeaderHidden(true);
+	tree->setIndentation(14);
+	tree->setUniformRowHeights(true);
+
+	auto *hintLabel = new QLabel(container);
+	hintLabel->setStyleSheet(QStringLiteral("QLabel { color: #7f8a9d; font-size: 10px; }"));
+
+	layout->addWidget(headerLabel);
+	layout->addWidget(searchBox);
+	layout->addWidget(tree, 1);
+	layout->addWidget(hintLabel);
+
+	auto *widgetAction = new QWidgetAction(menu);
+	widgetAction->setDefaultWidget(container);
+	menu->addAction(widgetAction);
+
+	auto activateItem = [this, menu, scenePos, srcNodeId, srcPortType, srcPortIndex](QTreeWidgetItem *item) {
+		if (!item)
+			return;
+		const QString descId = item->data(0, kRoleDescriptorId).toString();
+		if (descId.isEmpty())
+			return;
+		const QString varId = item->data(0, kRoleVariableId).toString();
+		menu->close();
+		spawnAndMaybeConnect(descId, varId, scenePos, srcNodeId, srcPortType, srcPortIndex);
+	};
+
+	auto populateTree = [this, tree, hintLabel, fromOutType, toInType](const QString &query) {
+		tree->clear();
+		const QString trimmed = query.trimmed();
+
+		QHash<QString, QTreeWidgetItem *> groupCache;
+		auto getOrCreateGroup = [&](const QString &categoryPath) -> QTreeWidgetItem * {
+			const QStringList parts = categoryPath.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+			if (parts.isEmpty())
+				return nullptr;
+
+			QString acc;
+			QTreeWidgetItem *parentItem = nullptr;
+			for (const QString &part : parts)
+			{
+				acc = acc.isEmpty() ? part : (acc + QLatin1Char('/') + part);
+				if (groupCache.contains(acc))
+				{
+					parentItem = groupCache.value(acc);
+					continue;
+				}
+				auto *item = parentItem ? new QTreeWidgetItem(parentItem) : new QTreeWidgetItem(tree);
+				item->setText(0, part);
+				item->setFlags(Qt::ItemIsEnabled);
+				QFont f = item->font(0);
+				f.setBold(true);
+				item->setFont(0, f);
+				groupCache.insert(acc, item);
+				parentItem = item;
+			}
+			return parentItem;
+		};
+
+		int shownCount = 0;
+		bool truncated = false;
+		QTreeWidgetItem *firstLeaf = nullptr;
+
+		// 1. Variable Get/Set entries
+		for (const Core::VariableDecl &v : m_bpModel.document().variables)
+		{
+			auto tryAddVarAction = [&](const QString &descId, const QString &title, bool compatible) {
+				if (!compatible)
+					return;
+				if (!trimmed.isEmpty() && !title.contains(trimmed, Qt::CaseInsensitive) &&
+					!QStringLiteral("Variables").contains(trimmed, Qt::CaseInsensitive))
+				{
+					return;
+				}
+				if (shownCount >= kMaxDisplayedMenuNodes)
+				{
+					truncated = true;
+					return;
+				}
+				QTreeWidgetItem *group = getOrCreateGroup(QStringLiteral("Variables"));
+				auto *leaf = group ? new QTreeWidgetItem(group) : new QTreeWidgetItem(tree);
+				leaf->setText(0, title);
+				leaf->setIcon(0, makeDotIcon(QColor(46, 178, 128)));
+				leaf->setData(0, kRoleDescriptorId, descId);
+				leaf->setData(0, kRoleVariableId, v.id);
+				if (!firstLeaf)
+					firstLeaf = leaf;
+				++shownCount;
+			};
+
+			const bool canGet = (fromOutType.isEmpty() && (toInType.isEmpty() || m_bpModel.types().canConnect(v.typeId, toInType)));
+			const bool canSet = (fromOutType.isEmpty() || fromOutType == QStringLiteral("core.exec") || m_bpModel.types().canConnect(fromOutType, v.typeId)) &&
+				(toInType.isEmpty() || toInType == QStringLiteral("core.exec") || m_bpModel.types().canConnect(v.typeId, toInType));
+
+			tryAddVarAction(QStringLiteral("core.var.get"), QStringLiteral("Get %1").arg(v.name), canGet);
+			tryAddVarAction(QStringLiteral("core.var.set"), QStringLiteral("Set %1").arg(v.name), canSet);
+		}
+
+		// 2. Catalog nodes
+		const auto matches = m_bpModel.catalog().searchNodes(trimmed, &m_bpModel.types(), fromOutType, toInType);
+		for (const Core::NodeDescriptor *desc : matches)
+		{
+			if (!desc)
+				continue;
+			if (desc->id == QStringLiteral("core.var.get") || desc->id == QStringLiteral("core.var.set"))
+				continue;
+
+			if (!trimmed.isEmpty() && shownCount >= kMaxDisplayedMenuNodes)
+			{
+				truncated = true;
+				break;
+			}
+
+			const QString cat = desc->category.isEmpty() ? QStringLiteral("Misc") : desc->category;
+			QTreeWidgetItem *group = getOrCreateGroup(cat);
+			auto *leaf = group ? new QTreeWidgetItem(group) : new QTreeWidgetItem(tree);
+			leaf->setText(0, desc->title);
+			if (!desc->tooltip.isEmpty())
+				leaf->setToolTip(0, desc->tooltip);
+			const QColor dotColor = desc->headerColorHex.isEmpty() ? QColor(120, 140, 168) : QColor(desc->headerColorHex);
+			leaf->setIcon(0, makeDotIcon(dotColor));
+			leaf->setData(0, kRoleDescriptorId, desc->id);
+			if (!firstLeaf)
+				firstLeaf = leaf;
+			++shownCount;
+		}
+
+		if (trimmed.isEmpty())
+		{
+			for (int i = 0; i < tree->topLevelItemCount(); ++i)
+			{
+				QTreeWidgetItem *top = tree->topLevelItem(i);
+				top->setExpanded(isTopLevelExpandedByDefault(top->text(0)));
+			}
+			hintLabel->setText(QStringLiteral("%1 actions — type to filter, Enter to add").arg(shownCount));
+		}
+		else
+		{
+			tree->expandAll();
+			if (firstLeaf)
+				tree->setCurrentItem(firstLeaf);
+			hintLabel->setText(truncated
+				? QStringLiteral("Showing first %1 matches — refine search").arg(kMaxDisplayedMenuNodes)
+				: QStringLiteral("%1 matching action(s) — Enter to add").arg(shownCount));
+		}
+	};
+
+	populateTree(QString());
+
+	connect(searchBox, &QLineEdit::textChanged, tree, populateTree);
+	connect(tree, &QTreeWidget::itemActivated, menu, [activateItem](QTreeWidgetItem *item, int) {
+		activateItem(item);
+	});
+	connect(tree, &QTreeWidget::itemClicked, menu, [activateItem](QTreeWidgetItem *item, int) {
+		if (!item->data(0, kRoleDescriptorId).toString().isEmpty())
+			activateItem(item);
+	});
+
+	searchBox->installEventFilter(new SearchBoxEnterFilter(
+		tree,
+		[tree, activateItem]() {
+			if (QTreeWidgetItem *cur = tree->currentItem())
+				activateItem(cur);
+		},
+		searchBox));
+
+	QTimer::singleShot(0, searchBox, [searchBox]() {
+		searchBox->setFocus();
+	});
+
+	return menu;
+}
+
+void BlueprintGraphicsScene::spawnAndMaybeConnect(
+	const QString &descriptorId,
+	const QString &variableId,
+	const QPointF &scenePos,
+	QtNodes::NodeId srcNodeId,
+	QtNodes::PortType srcPortType,
+	QtNodes::PortIndex srcPortIndex)
+{
+	QtNodes::NodeId newNodeId = QtNodes::InvalidNodeId;
+	if (!variableId.isEmpty())
+	{
+		QJsonObject props;
+		props[QStringLiteral("variableId")] = variableId;
+		newNodeId = m_bpModel.addNodeWithProperties(descriptorId, scenePos, props);
+	}
+	else
+	{
+		undoStack().push(new QtNodes::CreateCommand(this, descriptorId, scenePos));
+		// Find the newly created node at scenePos (highest NodeId)
+		for (QtNodes::NodeId id : m_bpModel.allNodeIds())
+		{
+			if (newNodeId == QtNodes::InvalidNodeId || id > newNodeId)
+				newNodeId = id;
+		}
+	}
+
+	if (newNodeId == QtNodes::InvalidNodeId ||
+		srcNodeId == QtNodes::InvalidNodeId ||
+		srcPortType == QtNodes::PortType::None)
+	{
+		return;
+	}
+
+	const QtNodes::PortType targetPortType = (srcPortType == QtNodes::PortType::Out)
+		? QtNodes::PortType::In
+		: QtNodes::PortType::Out;
+	const unsigned int count = m_bpModel.nodeData(
+		newNodeId,
+		targetPortType == QtNodes::PortType::In ? QtNodes::NodeRole::InPortCount : QtNodes::NodeRole::OutPortCount).toUInt();
+
+	for (QtNodes::PortIndex idx = 0; idx < count; ++idx)
+	{
+		const QtNodes::ConnectionId candidate = (srcPortType == QtNodes::PortType::Out)
+			? QtNodes::ConnectionId{srcNodeId, srcPortIndex, newNodeId, idx}
+			: QtNodes::ConnectionId{newNodeId, idx, srcNodeId, srcPortIndex};
+		if (m_bpModel.connectionPossible(candidate))
+		{
+			undoStack().push(new QtNodes::ConnectCommand(this, candidate));
+			break;
+		}
+	}
+}
+
+} // namespace LogicGraph::Editor

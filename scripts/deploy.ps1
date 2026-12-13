@@ -25,6 +25,16 @@ foreach ($dll in $dlls) {
 	Write-Host "Copied $($dll.Name) -> $destDir" -ForegroundColor Green
 }
 
+$catalogsSrc = Join-Path $repoRoot "catalogs"
+if (Test-Path $catalogsSrc) {
+	$catalogsDest = Join-Path $destDir "catalogs"
+	New-Item -ItemType Directory -Path $catalogsDest -Force | Out-Null
+	Get-ChildItem $catalogsSrc -Filter "*.json" | ForEach-Object {
+		Copy-Item $_.FullName -Destination $catalogsDest -Force
+		Write-Host "Copied catalog $($_.Name) -> $catalogsDest" -ForegroundColor Green
+	}
+}
+
 $examplesSrc = Join-Path $repoRoot "examples"
 if (Test-Path $examplesSrc) {
 	$graphsDest = Join-Path $ProjectDir "data\logic_graphs"

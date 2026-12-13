@@ -137,25 +137,18 @@ set(PLUGIN_SOURCES
 	src/GraphStyles.cpp
 	src/NodePaletteWidget.h
 	src/NodePaletteWidget.cpp
-	src/NodeRegistry.h
-	src/NodeRegistry.cpp
-	src/csharp/CSharpToGraphConverter.h
-	src/csharp/CSharpToGraphConverter.cpp
-	src/data/LogicNodeData.h
-	src/nodes/CSharpScriptNode.h
-	src/nodes/CSharpScriptNode.cpp
-	src/nodes/ConstantNodes.h
-	src/nodes/ConstantNodes.cpp
-	src/nodes/ExtendedNodes.h
-	src/nodes/ExtendedNodes.cpp
-	src/nodes/MathNodes.h
-	src/nodes/MathNodes.cpp
-	src/nodes/LogicNodes.h
-	src/nodes/LogicNodes.cpp
-	src/nodes/ScriptFlowNodes.h
-	src/nodes/ScriptFlowNodes.cpp
-	src/nodes/UnigineNodes.h
-	src/nodes/UnigineNodes.cpp
+	src/editor/BlueprintGraphModel.h
+	src/editor/BlueprintGraphModel.cpp
+	src/editor/BlueprintGraphicsScene.h
+	src/editor/BlueprintGraphicsScene.cpp
+	src/editor/BlueprintPainters.h
+	src/editor/BlueprintPainters.cpp
+	src/editor/CompileOutputPanel.h
+	src/editor/CompileOutputPanel.cpp
+	src/editor/DetailsPanel.h
+	src/editor/DetailsPanel.cpp
+	src/editor/MyBlueprintPanel.h
+	src/editor/MyBlueprintPanel.cpp
 )
 
 add_library(CustomLogicGraph_editorplugin SHARED ${PLUGIN_SOURCES})
@@ -182,6 +175,7 @@ target_compile_definitions(CustomLogicGraph_editorplugin PRIVATE
 )
 
 target_link_libraries(CustomLogicGraph_editorplugin PRIVATE
+	LogicGraphCore
 	Unigine::Editor
 	Unigine::Engine
 	Qt6::Core

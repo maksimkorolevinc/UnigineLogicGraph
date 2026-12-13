@@ -1,0 +1,512 @@
+#include "DetailsPanel.h"
+#include "BlueprintGraphModel.h"
+
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDoubleSpinBox>
+#include <QFormLayout>
+#include <QHBoxLayout>
+#include <QJsonArray>
+#include <QLabel>
+#include <QLineEdit>
+#include <QScrollArea>
+#include <QSpinBox>
+#include <QVBoxLayout>
+
+#include <array>
+#include <cmath>
+
+namespace LogicGraph::Editor
+{
+
+namespace
+{
+
+QLabel *makeSectionHeader(const QString &text, QWidget *parent)
+{
+	auto *lbl = new QLabel(text, parent);
+	lbl->setStyleSheet(QStringLiteral(
+		"QLabel { color: #8fb4ea; font-weight: 700; font-size: 11px; "
+		"padding-top: 6px; padding-bottom: 2px; border-bottom: 1px solid #323844; }"));
+	return lbl;
+}
+
+} // namespace
+
+DetailsPanel::DetailsPanel(BlueprintGraphModel *model, QWidget *parent)
+	: QWidget(parent)
+	, m_model(model)
+{
+	auto *root = new QVBoxLayout(this);
+	root->setContentsMargins(0, 0, 0, 0);
+	root->setSpacing(0);
+
+	m_scroll = new QScrollArea(this);
+	m_scroll->setWidgetResizable(true);
+	m_scroll->setFrameShape(QFrame::NoFrame);
+	root->addWidget(m_scroll);
+
+	if (m_model)
+	{
+		connect(m_model, &BlueprintGraphModel::variablesChanged, this, &DetailsPanel::refresh);
+		connect(m_model, &BlueprintGraphModel::documentMetaChanged, this, &DetailsPanel::refresh);
+		connect(m_model, &QtNodes::AbstractGraphModel::nodeDeleted, this, [this](QtNodes::NodeId id) {
+			if (m_mode == Mode::Node && m_nodeId == id)
+				inspectClassSettings();
+		});
+		connect(m_model, &QtNodes::AbstractGraphModel::connectionCreated, this, [this](QtNodes::ConnectionId const &cid) {
+			if (m_mode == Mode::Node && (m_nodeId == cid.inNodeId || m_nodeId == cid.outNodeId))
+				refresh();
+		});
+		connect(m_model, &QtNodes::AbstractGraphModel::connectionDeleted, this, [this](QtNodes::ConnectionId const &cid) {
+			if (m_mode == Mode::Node && (m_nodeId == cid.inNodeId || m_nodeId == cid.outNodeId))
+				refresh();
+		});
+		connect(m_model, &QtNodes::AbstractGraphModel::modelReset, this, &DetailsPanel::inspectClassSettings);
+	}
+
+	rebuildUi();
+}
+
+void DetailsPanel::inspectNode(QtNodes::NodeId nodeId)
+{
+	if (m_model && m_model->nodeExists(nodeId))
+	{
+		m_mode = Mode::Node;
+		m_nodeId = nodeId;
+		m_variableId.clear();
+		rebuildUi();
+	}
+	else
+	{
+		inspectClassSettings();
+	}
+}
+
+void DetailsPanel::inspectVariable(const QString &variableId)
+{
+	if (m_model && m_model->document().findVariable(variableId) != nullptr)
+	{
+		m_mode = Mode::Variable;
+		m_variableId = variableId;
+		m_nodeId = QtNodes::InvalidNodeId;
+		rebuildUi();
+	}
+	else
+	{
+		inspectClassSettings();
+	}
+}
+
+void DetailsPanel::inspectClassSettings()
+{
+	m_mode = Mode::ClassSettings;
+	m_nodeId = QtNodes::InvalidNodeId;
+	m_variableId.clear();
+	rebuildUi();
+}
+
+void DetailsPanel::refresh()
+{
+	if (m_updatingFromUi)
+		return;
+	rebuildUi();
+}
+
+QWidget *DetailsPanel::createValueEditor(
+	const QString &typeId,
+	const QJsonValue &initialValue,
+	std::function<void(const QJsonValue &)> onChanged)
+{
+	if (typeId == QStringLiteral("core.bool"))
+	{
+		auto *cb = new QCheckBox();
+		cb->setChecked(initialValue.toBool(false));
+		connect(cb, &QCheckBox::toggled, this, [this, onChanged](bool checked) {
+			m_updatingFromUi = true;
+			onChanged(checked);
+			m_updatingFromUi = false;
+		});
+		return cb;
+	}
+
+	if (typeId == QStringLiteral("core.int"))
+	{
+		auto *sb = new QSpinBox();
+		sb->setRange(-10000000, 10000000);
+		sb->setValue(initialValue.toInt(0));
+		connect(sb, qOverload<int>(&QSpinBox::valueChanged), this, [this, onChanged](int v) {
+			m_updatingFromUi = true;
+			onChanged(v);
+			m_updatingFromUi = false;
+		});
+		return sb;
+	}
+
+	if (typeId == QStringLiteral("core.float") || typeId == QStringLiteral("core.double"))
+	{
+		auto *dsb = new QDoubleSpinBox();
+		dsb->setRange(-1e7, 1e7);
+		dsb->setDecimals(4);
+		dsb->setSingleStep(0.1);
+		dsb->setValue(initialValue.toDouble(0.0));
+		connect(dsb, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this, onChanged](double v) {
+			m_updatingFromUi = true;
+			onChanged(v);
+			m_updatingFromUi = false;
+		});
+		return dsb;
+	}
+
+	if (typeId == QStringLiteral("core.string"))
+	{
+		auto *le = new QLineEdit(initialValue.toString());
+		connect(le, &QLineEdit::editingFinished, this, [this, le, onChanged]() {
+			m_updatingFromUi = true;
+			onChanged(le->text());
+			m_updatingFromUi = false;
+		});
+		return le;
+	}
+
+	if (typeId == QStringLiteral("unigine.node"))
+	{
+		auto *cb = new QCheckBox(QStringLiteral("Self (this.node)"));
+		cb->setChecked(initialValue.toString() == QStringLiteral("__self_node"));
+		connect(cb, &QCheckBox::toggled, this, [this, onChanged](bool checked) {
+			m_updatingFromUi = true;
+			onChanged(checked ? QJsonValue(QStringLiteral("__self_node")) : QJsonValue());
+			m_updatingFromUi = false;
+		});
+		return cb;
+	}
+
+	int vecCompCount = 0;
+	if (typeId == QStringLiteral("unigine.vec2") || typeId == QStringLiteral("unigine.fvec2") || typeId == QStringLiteral("unigine.ivec2"))
+		vecCompCount = 2;
+	else if (typeId == QStringLiteral("unigine.vec3") || typeId == QStringLiteral("unigine.fvec3") || typeId == QStringLiteral("unigine.ivec3"))
+		vecCompCount = 3;
+	else if (typeId == QStringLiteral("unigine.vec4") || typeId == QStringLiteral("unigine.fvec4") || typeId == QStringLiteral("unigine.quat"))
+		vecCompCount = 4;
+
+	if (vecCompCount > 0)
+	{
+		auto *container = new QWidget();
+		auto *row = new QHBoxLayout(container);
+		row->setContentsMargins(0, 0, 0, 0);
+		row->setSpacing(3);
+
+		const QJsonArray initArr = initialValue.toArray();
+		auto *boxes = new std::array<QDoubleSpinBox *, 4>{nullptr, nullptr, nullptr, nullptr};
+
+		for (int i = 0; i < vecCompCount; ++i)
+		{
+			auto *dsb = new QDoubleSpinBox(container);
+			dsb->setRange(-1e6, 1e6);
+			dsb->setDecimals(typeId.contains(QStringLiteral("ivec")) ? 0 : 2);
+			dsb->setSingleStep(0.1);
+			dsb->setValue(i < initArr.size() ? initArr[i].toDouble(0.0) : 0.0);
+			(*boxes)[static_cast<size_t>(i)] = dsb;
+			row->addWidget(dsb, 1);
+		}
+
+		auto emitVec = [this, boxes, vecCompCount, onChanged]() {
+			QJsonArray arr;
+			for (int i = 0; i < vecCompCount; ++i)
+				arr.append((*boxes)[static_cast<size_t>(i)]->value());
+			m_updatingFromUi = true;
+			onChanged(arr);
+			m_updatingFromUi = false;
+		};
+
+		for (int i = 0; i < vecCompCount; ++i)
+		{
+			connect((*boxes)[static_cast<size_t>(i)], qOverload<double>(&QDoubleSpinBox::valueChanged), this, emitVec);
+		}
+		connect(container, &QObject::destroyed, [boxes]() { delete boxes; });
+		return container;
+	}
+
+	if (typeId == QStringLiteral("unigine.input_key"))
+	{
+		auto *combo = new QComboBox();
+		combo->setEditable(true);
+		combo->addItems({
+			QStringLiteral("SPACE"), QStringLiteral("W"), QStringLiteral("A"),
+			QStringLiteral("S"), QStringLiteral("D"), QStringLiteral("E"),
+			QStringLiteral("R"), QStringLiteral("F"), QStringLiteral("Q"),
+			QStringLiteral("ESC"), QStringLiteral("RETURN"), QStringLiteral("ANY_SHIFT"),
+			QStringLiteral("ANY_CTRL"), QStringLiteral("UP"), QStringLiteral("DOWN"),
+			QStringLiteral("LEFT"), QStringLiteral("RIGHT")
+		});
+		const QString cur = initialValue.toString(QStringLiteral("SPACE"));
+		combo->setCurrentText(cur);
+		connect(combo, &QComboBox::currentTextChanged, this, [this, onChanged](const QString &txt) {
+			m_updatingFromUi = true;
+			onChanged(txt.trimmed());
+			m_updatingFromUi = false;
+		});
+		return combo;
+	}
+
+	const Core::TypeDescriptor *td = m_model ? m_model->types().findType(typeId) : nullptr;
+	if (td && td->valueEditorKind == QStringLiteral("enum"))
+	{
+		auto *le = new QLineEdit(initialValue.toString());
+		le->setPlaceholderText(QStringLiteral("Enum member..."));
+		connect(le, &QLineEdit::editingFinished, this, [this, le, onChanged]() {
+			m_updatingFromUi = true;
+			onChanged(le->text().trimmed());
+			m_updatingFromUi = false;
+		});
+		return le;
+	}
+
+	return nullptr;
+}
+
+void DetailsPanel::rebuildUi()
+{
+	auto *content = new QWidget();
+	auto *root = new QVBoxLayout(content);
+	root->setContentsMargins(8, 8, 8, 8);
+	root->setSpacing(8);
+
+	if (!m_model)
+	{
+		m_scroll->setWidget(content);
+		return;
+	}
+
+	if (m_mode == Mode::ClassSettings)
+	{
+		root->addWidget(makeSectionHeader(QStringLiteral("Class Settings"), content));
+		auto *form = new QFormLayout();
+		form->setSpacing(6);
+
+		auto *classEdit = new QLineEdit(m_model->document().className, content);
+		auto *nsEdit = new QLineEdit(m_model->document().namespaceName, content);
+		auto *baseEdit = new QLineEdit(m_model->document().baseClass, content);
+
+		auto applyClass = [this, classEdit, nsEdit, baseEdit]() {
+			m_updatingFromUi = true;
+			m_model->setClassSettings(classEdit->text(), nsEdit->text(), baseEdit->text());
+			m_updatingFromUi = false;
+		};
+		connect(classEdit, &QLineEdit::editingFinished, this, applyClass);
+		connect(nsEdit, &QLineEdit::editingFinished, this, applyClass);
+		connect(baseEdit, &QLineEdit::editingFinished, this, applyClass);
+
+		form->addRow(QStringLiteral("Class Name"), classEdit);
+		form->addRow(QStringLiteral("Namespace"), nsEdit);
+		form->addRow(QStringLiteral("Base Class"), baseEdit);
+		root->addLayout(form);
+	}
+	else if (m_mode == Mode::Variable)
+	{
+		const Core::VariableDecl *varDecl = m_model->document().findVariable(m_variableId);
+		if (!varDecl)
+		{
+			m_mode = Mode::ClassSettings;
+			rebuildUi();
+			return;
+		}
+
+		root->addWidget(makeSectionHeader(QStringLiteral("Variable Details"), content));
+		auto *form = new QFormLayout();
+		form->setSpacing(6);
+
+		Core::VariableDecl copy = *varDecl;
+		auto *nameEdit = new QLineEdit(copy.name, content);
+		auto *typeCombo = new QComboBox(content);
+		int selIdx = 0;
+		for (const Core::TypeDescriptor *td : m_model->types().allTypes())
+		{
+			if (!td || td->isExec || td->isWildcard)
+				continue;
+			typeCombo->addItem(QStringLiteral("%1 (%2)").arg(td->displayName, td->csharpType), td->id);
+			if (td->id == copy.typeId)
+				selIdx = typeCombo->count() - 1;
+		}
+		typeCombo->setCurrentIndex(selIdx);
+
+		auto *showCb = new QCheckBox(content);
+		showCb->setChecked(copy.showInEditor);
+		auto *groupEdit = new QLineEdit(copy.category, content);
+		auto *tipEdit = new QLineEdit(copy.tooltip, content);
+
+		const QString varId = copy.id;
+		auto commitVar = [this, varId, nameEdit, typeCombo, showCb, groupEdit, tipEdit](const QJsonValue *newDefault) {
+			const Core::VariableDecl *cur = m_model->document().findVariable(varId);
+			if (!cur)
+				return;
+			Core::VariableDecl updated = *cur;
+			if (!nameEdit->text().trimmed().isEmpty())
+				updated.name = nameEdit->text().trimmed();
+			updated.typeId = typeCombo->currentData().toString();
+			updated.showInEditor = showCb->isChecked();
+			updated.category = groupEdit->text().trimmed();
+			updated.tooltip = tipEdit->text().trimmed();
+			if (newDefault)
+				updated.defaultValue = *newDefault;
+			m_updatingFromUi = true;
+			m_model->updateVariable(varId, updated);
+			m_updatingFromUi = false;
+		};
+
+		connect(nameEdit, &QLineEdit::editingFinished, this, [commitVar]() { commitVar(nullptr); });
+		connect(typeCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, commitVar](int) {
+			commitVar(nullptr);
+			rebuildUi();
+		});
+		connect(showCb, &QCheckBox::toggled, this, [commitVar](bool) { commitVar(nullptr); });
+		connect(groupEdit, &QLineEdit::editingFinished, this, [commitVar]() { commitVar(nullptr); });
+		connect(tipEdit, &QLineEdit::editingFinished, this, [commitVar]() { commitVar(nullptr); });
+
+		form->addRow(QStringLiteral("Name"), nameEdit);
+		form->addRow(QStringLiteral("Type"), typeCombo);
+		form->addRow(QStringLiteral("Show In Editor"), showCb);
+		form->addRow(QStringLiteral("Group"), groupEdit);
+		form->addRow(QStringLiteral("Tooltip"), tipEdit);
+
+		if (QWidget *defEditor = createValueEditor(copy.typeId, copy.defaultValue, [commitVar](const QJsonValue &val) {
+				commitVar(&val);
+			}))
+		{
+			form->addRow(QStringLiteral("Default"), defEditor);
+		}
+		root->addLayout(form);
+	}
+	else if (m_mode == Mode::Node)
+	{
+		const Core::NodeInstance *node = m_model->document().eventGraph().findNode(static_cast<quint64>(m_nodeId));
+		if (!node)
+		{
+			m_mode = Mode::ClassSettings;
+			rebuildUi();
+			return;
+		}
+		const Core::NodeDescriptor *desc = m_model->catalog().findNode(node->descriptorId);
+
+		root->addWidget(makeSectionHeader(m_model->nodeCaption(m_nodeId), content));
+		if (desc)
+		{
+			auto *catLbl = new QLabel(desc->category, content);
+			catLbl->setStyleSheet(QStringLiteral("QLabel { color: #8c96a8; font-size: 10px; }"));
+			root->addWidget(catLbl);
+
+			if (!desc->tooltip.isEmpty())
+			{
+				auto *tipLbl = new QLabel(desc->tooltip, content);
+				tipLbl->setWordWrap(true);
+				tipLbl->setStyleSheet(QStringLiteral("QLabel { color: #b5bfd1; font-size: 11px; }"));
+				root->addWidget(tipLbl);
+			}
+		}
+
+		// Editable node properties
+		auto *propForm = new QFormLayout();
+		propForm->setSpacing(6);
+		bool hasProps = false;
+
+		if (node->descriptorId == QStringLiteral("core.var.get") ||
+			node->descriptorId == QStringLiteral("core.var.set"))
+		{
+			auto *varCombo = new QComboBox(content);
+			const QString curVarId = node->properties.value(QStringLiteral("variableId")).toString();
+			int selIdx = -1;
+			for (const Core::VariableDecl &v : m_model->document().variables)
+			{
+				varCombo->addItem(v.name, v.id);
+				if (v.id == curVarId || v.name == curVarId)
+					selIdx = varCombo->count() - 1;
+			}
+			if (selIdx >= 0)
+				varCombo->setCurrentIndex(selIdx);
+			connect(varCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, varCombo](int) {
+				m_updatingFromUi = true;
+				m_model->setNodeProperty(m_nodeId, QStringLiteral("variableId"), varCombo->currentData().toString());
+				m_updatingFromUi = false;
+				rebuildUi();
+			});
+			propForm->addRow(QStringLiteral("Variable"), varCombo);
+			hasProps = true;
+		}
+
+		if (node->descriptorId == QStringLiteral("core.logic.compare_float") ||
+			node->descriptorId == QStringLiteral("core.logic.compare_int"))
+		{
+			auto *opCombo = new QComboBox(content);
+			opCombo->addItems({QStringLiteral("=="), QStringLiteral("!="), QStringLiteral("<"), QStringLiteral("<="), QStringLiteral(">"), QStringLiteral(">=")});
+			const QString defOp = desc ? desc->defaultProperties.value(QStringLiteral("op")).toString(QStringLiteral(">")) : QStringLiteral(">");
+			opCombo->setCurrentText(node->properties.value(QStringLiteral("op")).toString(defOp));
+			connect(opCombo, &QComboBox::currentTextChanged, this, [this](const QString &op) {
+				m_updatingFromUi = true;
+				m_model->setNodeProperty(m_nodeId, QStringLiteral("op"), op);
+				m_updatingFromUi = false;
+			});
+			propForm->addRow(QStringLiteral("Operator"), opCombo);
+			hasProps = true;
+		}
+
+		if (node->descriptorId == QStringLiteral("core.event.custom"))
+		{
+			auto *methodEdit = new QLineEdit(node->properties.value(QStringLiteral("methodName")).toString(QStringLiteral("OnCustomEvent")), content);
+			auto *paramsEdit = new QLineEdit(node->properties.value(QStringLiteral("params")).toString(), content);
+			connect(methodEdit, &QLineEdit::editingFinished, this, [this, methodEdit]() {
+				m_updatingFromUi = true;
+				m_model->setNodeProperty(m_nodeId, QStringLiteral("methodName"), methodEdit->text().trimmed());
+				m_updatingFromUi = false;
+			});
+			connect(paramsEdit, &QLineEdit::editingFinished, this, [this, paramsEdit]() {
+				m_updatingFromUi = true;
+				m_model->setNodeProperty(m_nodeId, QStringLiteral("params"), paramsEdit->text().trimmed());
+				m_updatingFromUi = false;
+			});
+			propForm->addRow(QStringLiteral("Method Name"), methodEdit);
+			propForm->addRow(QStringLiteral("Parameters"), paramsEdit);
+			hasProps = true;
+		}
+
+		if (hasProps)
+			root->addLayout(propForm);
+
+		// Unconnected Data Input pin editors
+		const auto inPins = m_model->resolvedPins(m_nodeId, QtNodes::PortType::In);
+		auto *pinForm = new QFormLayout();
+		pinForm->setSpacing(6);
+		int editablePins = 0;
+
+		for (size_t i = 0; i < inPins.size(); ++i)
+		{
+			const Core::PinDescriptor &pin = inPins[i];
+			if (pin.kind != Core::PinKind::Data)
+				continue;
+			if (!m_model->connections(m_nodeId, QtNodes::PortType::In, static_cast<QtNodes::PortIndex>(i)).empty())
+				continue;
+
+			const QJsonValue curVal = node->pinDefaultValues.contains(pin.id)
+				? node->pinDefaultValues.value(pin.id)
+				: pin.defaultValue;
+
+			if (QWidget *editor = createValueEditor(pin.typeId, curVal, [this, pinId = pin.id](const QJsonValue &val) {
+					m_model->setPinDefaultValue(m_nodeId, pinId, val);
+				}))
+			{
+				pinForm->addRow(pin.displayName, editor);
+				++editablePins;
+			}
+		}
+
+		if (editablePins > 0)
+		{
+			root->addWidget(makeSectionHeader(QStringLiteral("Input Defaults"), content));
+			root->addLayout(pinForm);
+		}
+	}
+
+	root->addStretch(1);
+	m_scroll->setWidget(content);
+}
+
+} // namespace LogicGraph::Editor

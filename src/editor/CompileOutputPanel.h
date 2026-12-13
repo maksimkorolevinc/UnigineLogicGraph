@@ -1,0 +1,38 @@
+#pragma once
+
+#include "../codegen/ICodegenBackend.h"
+
+#include <QtNodes/Definitions>
+
+#include <QListWidget>
+#include <QString>
+#include <QWidget>
+
+#include <vector>
+
+namespace LogicGraph::Editor
+{
+
+class CompileOutputPanel final : public QWidget
+{
+	Q_OBJECT
+
+public:
+	explicit CompileOutputPanel(QWidget *parent = nullptr);
+
+	void setCompileResult(
+		const Codegen::CompileResult &result,
+		const QString &writtenPath = {});
+	void clear();
+
+Q_SIGNALS:
+	void diagnosticActivated(QtNodes::NodeId nodeId);
+
+private Q_SLOTS:
+	void onItemActivated(QListWidgetItem *item);
+
+private:
+	QListWidget *m_list = nullptr;
+};
+
+} // namespace LogicGraph::Editor
