@@ -143,7 +143,7 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	applyUnigineDarkGraphStyle();
 	setStyleSheet(logicGraphWindowStylesheet());
 
-	m_graphModel = std::make_unique<Editor::BlueprintGraphModel>(this);
+	m_graphModel = std::make_unique<Editor::BlueprintGraphModel>(nullptr);
 	m_graphModel->reloadExternalCatalogs(discoverCatalogDirectories());
 
 	m_scene = new Editor::BlueprintGraphicsScene(*m_graphModel, this);
@@ -299,7 +299,48 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	updateZoomLabel(m_view->getScale());
 }
 
-LogicGraphWindow::~LogicGraphWindow() = default;
+LogicGraphWindow::~LogicGraphWindow()
+{
+	if (m_scene)
+	{
+		m_scene->blockSignals(true);
+		m_scene->disconnect(this);
+	}
+	if (m_graphModel)
+	{
+		m_graphModel->blockSignals(true);
+		m_graphModel->disconnect();
+	}
+
+	if (m_detailsPanel)
+		m_detailsPanel->detachModel();
+	if (m_myBlueprint)
+		m_myBlueprint->detachModel();
+	if (m_palette)
+		m_palette->detachModel();
+
+	if (m_view)
+		m_view->setScene(nullptr);
+
+	if (m_scene)
+	{
+		m_scene->undoStack().clear();
+		m_scene->clearScene();
+		delete m_scene;
+		m_scene = nullptr;
+	}
+
+	delete m_detailsPanel;
+	m_detailsPanel = nullptr;
+	delete m_myBlueprint;
+	m_myBlueprint = nullptr;
+	delete m_palette;
+	m_palette = nullptr;
+	delete m_compileOutput;
+	m_compileOutput = nullptr;
+
+	m_graphModel.reset();
+}
 
 QStringList LogicGraphWindow::discoverCatalogDirectories() const
 {

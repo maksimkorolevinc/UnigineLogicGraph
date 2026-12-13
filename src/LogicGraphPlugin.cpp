@@ -42,7 +42,8 @@ bool LogicGraphPlugin::init()
 
 void LogicGraphPlugin::shutdown()
 {
-	disconnect(WindowManager::instance(), nullptr, this, nullptr);
+	if (WindowManager::instance())
+		disconnect(WindowManager::instance(), nullptr, this, nullptr);
 
 	if (m_windowAction)
 	{
@@ -50,18 +51,25 @@ void LogicGraphPlugin::shutdown()
 		{
 			windowsMenu->removeAction(m_windowAction);
 		}
-		delete m_windowAction;
-		m_windowAction = nullptr;
+		if (m_windowAction)
+		{
+			delete m_windowAction;
+			m_windowAction = nullptr;
+		}
 	}
 
 	if (m_window)
 	{
+		m_window->disconnect(this);
 		if (WindowManager::has(m_window))
 		{
 			WindowManager::remove(m_window);
 		}
-		delete m_window;
-		m_window = nullptr;
+		if (m_window)
+		{
+			delete m_window;
+			m_window = nullptr;
+		}
 	}
 
 	Unigine::Log::message("[LogicGraph] Editor plugin shut down.\n");

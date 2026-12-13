@@ -212,6 +212,15 @@ void NodePaletteWidget::reloadCatalog()
 		onNodeFilterChanged(m_nodeSearchBox->text());
 }
 
+void NodePaletteWidget::detachModel()
+{
+	if (m_model)
+	{
+		disconnect(m_model, nullptr, this, nullptr);
+		m_model = nullptr;
+	}
+}
+
 void NodePaletteWidget::populateNodes()
 {
 	m_nodeTree->setUpdatesEnabled(false);

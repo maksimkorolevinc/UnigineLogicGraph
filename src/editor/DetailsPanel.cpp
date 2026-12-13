@@ -15,6 +15,7 @@
 
 #include <array>
 #include <cmath>
+#include <memory>
 
 namespace LogicGraph::Editor
 {
@@ -108,9 +109,18 @@ void DetailsPanel::inspectClassSettings()
 
 void DetailsPanel::refresh()
 {
-	if (m_updatingFromUi)
+	if (!m_model || m_updatingFromUi)
 		return;
 	rebuildUi();
+}
+
+void DetailsPanel::detachModel()
+{
+	if (m_model)
+	{
+		disconnect(m_model, nullptr, this, nullptr);
+		m_model = nullptr;
+	}
 }
 
 QWidget *DetailsPanel::createValueEditor(
@@ -118,11 +128,16 @@ QWidget *DetailsPanel::createValueEditor(
 	const QJsonValue &initialValue,
 	std::function<void(const QJsonValue &)> onChanged)
 {
+	if (!m_model)
+		return nullptr;
+
 	if (typeId == QStringLiteral("core.bool"))
 	{
 		auto *cb = new QCheckBox();
 		cb->setChecked(initialValue.toBool(false));
 		connect(cb, &QCheckBox::toggled, this, [this, onChanged](bool checked) {
+			if (!m_model)
+				return;
 			m_updatingFromUi = true;
 			onChanged(checked);
 			m_updatingFromUi = false;
@@ -136,6 +151,8 @@ QWidget *DetailsPanel::createValueEditor(
 		sb->setRange(-10000000, 10000000);
 		sb->setValue(initialValue.toInt(0));
 		connect(sb, qOverload<int>(&QSpinBox::valueChanged), this, [this, onChanged](int v) {
+			if (!m_model)
+				return;
 			m_updatingFromUi = true;
 			onChanged(v);
 			m_updatingFromUi = false;
@@ -151,6 +168,8 @@ QWidget *DetailsPanel::createValueEditor(
 		dsb->setSingleStep(0.1);
 		dsb->setValue(initialValue.toDouble(0.0));
 		connect(dsb, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this, onChanged](double v) {
+			if (!m_model)
+				return;
 			m_updatingFromUi = true;
 			onChanged(v);
 			m_updatingFromUi = false;
@@ -162,6 +181,8 @@ QWidget *DetailsPanel::createValueEditor(
 	{
 		auto *le = new QLineEdit(initialValue.toString());
 		connect(le, &QLineEdit::editingFinished, this, [this, le, onChanged]() {
+			if (!m_model)
+				return;
 			m_updatingFromUi = true;
 			onChanged(le->text());
 			m_updatingFromUi = false;
@@ -174,6 +195,8 @@ QWidget *DetailsPanel::createValueEditor(
 		auto *cb = new QCheckBox(QStringLiteral("Self (this.node)"));
 		cb->setChecked(initialValue.toString() == QStringLiteral("__self_node"));
 		connect(cb, &QCheckBox::toggled, this, [this, onChanged](bool checked) {
+			if (!m_model)
+				return;
 			m_updatingFromUi = true;
 			onChanged(checked ? QJsonValue(QStringLiteral("__self_node")) : QJsonValue());
 			m_updatingFromUi = false;
@@ -197,7 +220,8 @@ QWidget *DetailsPanel::createValueEditor(
 		row->setSpacing(3);
 
 		const QJsonArray initArr = initialValue.toArray();
-		auto *boxes = new std::array<QDoubleSpinBox *, 4>{nullptr, nullptr, nullptr, nullptr};
+		auto boxes = std::make_shared<std::array<QDoubleSpinBox *, 4>>();
+		boxes->fill(nullptr);
 
 		for (int i = 0; i < vecCompCount; ++i)
 		{
@@ -211,6 +235,8 @@ QWidget *DetailsPanel::createValueEditor(
 		}
 
 		auto emitVec = [this, boxes, vecCompCount, onChanged]() {
+			if (!m_model)
+				return;
 			QJsonArray arr;
 			for (int i = 0; i < vecCompCount; ++i)
 				arr.append((*boxes)[static_cast<size_t>(i)]->value());
@@ -223,7 +249,6 @@ QWidget *DetailsPanel::createValueEditor(
 		{
 			connect((*boxes)[static_cast<size_t>(i)], qOverload<double>(&QDoubleSpinBox::valueChanged), this, emitVec);
 		}
-		connect(container, &QObject::destroyed, [boxes]() { delete boxes; });
 		return container;
 	}
 
@@ -242,6 +267,8 @@ QWidget *DetailsPanel::createValueEditor(
 		const QString cur = initialValue.toString(QStringLiteral("SPACE"));
 		combo->setCurrentText(cur);
 		connect(combo, &QComboBox::currentTextChanged, this, [this, onChanged](const QString &txt) {
+			if (!m_model)
+				return;
 			m_updatingFromUi = true;
 			onChanged(txt.trimmed());
 			m_updatingFromUi = false;
@@ -255,6 +282,8 @@ QWidget *DetailsPanel::createValueEditor(
 		auto *le = new QLineEdit(initialValue.toString());
 		le->setPlaceholderText(QStringLiteral("Enum member..."));
 		connect(le, &QLineEdit::editingFinished, this, [this, le, onChanged]() {
+			if (!m_model)
+				return;
 			m_updatingFromUi = true;
 			onChanged(le->text().trimmed());
 			m_updatingFromUi = false;
@@ -289,6 +318,8 @@ void DetailsPanel::rebuildUi()
 		auto *baseEdit = new QLineEdit(m_model->document().baseClass, content);
 
 		auto applyClass = [this, classEdit, nsEdit, baseEdit]() {
+			if (!m_model)
+				return;
 			m_updatingFromUi = true;
 			m_model->setClassSettings(classEdit->text(), nsEdit->text(), baseEdit->text());
 			m_updatingFromUi = false;
@@ -337,6 +368,8 @@ void DetailsPanel::rebuildUi()
 
 		const QString varId = copy.id;
 		auto commitVar = [this, varId, nameEdit, typeCombo, showCb, groupEdit, tipEdit](const QJsonValue *newDefault) {
+			if (!m_model)
+				return;
 			const Core::VariableDecl *cur = m_model->document().findVariable(varId);
 			if (!cur)
 				return;
@@ -356,6 +389,8 @@ void DetailsPanel::rebuildUi()
 
 		connect(nameEdit, &QLineEdit::editingFinished, this, [commitVar]() { commitVar(nullptr); });
 		connect(typeCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, commitVar](int) {
+			if (!m_model)
+				return;
 			commitVar(nullptr);
 			rebuildUi();
 		});
@@ -424,6 +459,8 @@ void DetailsPanel::rebuildUi()
 			if (selIdx >= 0)
 				varCombo->setCurrentIndex(selIdx);
 			connect(varCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, varCombo](int) {
+				if (!m_model)
+					return;
 				m_updatingFromUi = true;
 				m_model->setNodeProperty(m_nodeId, QStringLiteral("variableId"), varCombo->currentData().toString());
 				m_updatingFromUi = false;
@@ -441,6 +478,8 @@ void DetailsPanel::rebuildUi()
 			const QString defOp = desc ? desc->defaultProperties.value(QStringLiteral("op")).toString(QStringLiteral(">")) : QStringLiteral(">");
 			opCombo->setCurrentText(node->properties.value(QStringLiteral("op")).toString(defOp));
 			connect(opCombo, &QComboBox::currentTextChanged, this, [this](const QString &op) {
+				if (!m_model)
+					return;
 				m_updatingFromUi = true;
 				m_model->setNodeProperty(m_nodeId, QStringLiteral("op"), op);
 				m_updatingFromUi = false;
@@ -454,11 +493,15 @@ void DetailsPanel::rebuildUi()
 			auto *methodEdit = new QLineEdit(node->properties.value(QStringLiteral("methodName")).toString(QStringLiteral("OnCustomEvent")), content);
 			auto *paramsEdit = new QLineEdit(node->properties.value(QStringLiteral("params")).toString(), content);
 			connect(methodEdit, &QLineEdit::editingFinished, this, [this, methodEdit]() {
+				if (!m_model)
+					return;
 				m_updatingFromUi = true;
 				m_model->setNodeProperty(m_nodeId, QStringLiteral("methodName"), methodEdit->text().trimmed());
 				m_updatingFromUi = false;
 			});
 			connect(paramsEdit, &QLineEdit::editingFinished, this, [this, paramsEdit]() {
+				if (!m_model)
+					return;
 				m_updatingFromUi = true;
 				m_model->setNodeProperty(m_nodeId, QStringLiteral("params"), paramsEdit->text().trimmed());
 				m_updatingFromUi = false;
@@ -490,6 +533,8 @@ void DetailsPanel::rebuildUi()
 				: pin.defaultValue;
 
 			if (QWidget *editor = createValueEditor(pin.typeId, curVal, [this, pinId = pin.id](const QJsonValue &val) {
+					if (!m_model)
+						return;
 					m_model->setPinDefaultValue(m_nodeId, pinId, val);
 				}))
 			{

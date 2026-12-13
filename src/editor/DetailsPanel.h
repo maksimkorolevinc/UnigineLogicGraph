@@ -27,6 +27,7 @@ public Q_SLOTS:
 	void inspectVariable(const QString &variableId);
 	void inspectClassSettings();
 	void refresh();
+	void detachModel();
 
 private:
 	enum class Mode

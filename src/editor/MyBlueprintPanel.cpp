@@ -148,6 +148,15 @@ void MyBlueprintPanel::refresh()
 	m_list->blockSignals(blocked);
 }
 
+void MyBlueprintPanel::detachModel()
+{
+	if (m_model)
+	{
+		disconnect(m_model, nullptr, this, nullptr);
+		m_model = nullptr;
+	}
+}
+
 void MyBlueprintPanel::onAddVariable()
 {
 	if (!m_model)

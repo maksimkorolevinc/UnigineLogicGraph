@@ -49,6 +49,7 @@ public:
 public Q_SLOTS:
 	void reloadCatalog();
 	void refreshProjectScripts();
+	void detachModel();
 
 Q_SIGNALS:
 	void nodeDoubleClicked(const QString &descriptorId);

@@ -29,6 +29,7 @@ public:
 
 public Q_SLOTS:
 	void refresh();
+	void detachModel();
 
 Q_SIGNALS:
 	void variableSelected(const QString &variableId);
