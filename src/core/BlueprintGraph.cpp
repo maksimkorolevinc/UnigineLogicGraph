@@ -546,6 +546,8 @@ QJsonObject BlueprintDocument::toJson() const
 	if (!namespaceName.isEmpty())
 		obj[QStringLiteral("namespaceName")] = namespaceName;
 	obj[QStringLiteral("baseClass")] = baseClass;
+	if (!outputDirectory.isEmpty())
+		obj[QStringLiteral("outputDirectory")] = outputDirectory;
 	if (!propertyGuid.isEmpty())
 		obj[QStringLiteral("propertyGuid")] = propertyGuid;
 
@@ -577,6 +579,7 @@ std::optional<BlueprintDocument> BlueprintDocument::fromJson(const QJsonObject &
 	doc.className = json.value(QStringLiteral("className")).toString(QStringLiteral("NewBlueprintComponent"));
 	doc.namespaceName = json.value(QStringLiteral("namespaceName")).toString();
 	doc.baseClass = json.value(QStringLiteral("baseClass")).toString(QStringLiteral("Component"));
+	doc.outputDirectory = json.value(QStringLiteral("outputDirectory")).toString();
 	doc.propertyGuid = json.value(QStringLiteral("propertyGuid")).toString();
 
 	const QJsonArray varsArr = json.value(QStringLiteral("variables")).toArray();

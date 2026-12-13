@@ -102,7 +102,12 @@ public:
 	bool updateVariable(const QString &varId, const Core::VariableDecl &updated);
 	bool removeVariable(const QString &varId);
 
-	void setClassSettings(const QString &className, const QString &namespaceName, const QString &baseClass);
+	void setClassSettings(
+		const QString &className,
+		const QString &namespaceName,
+		const QString &baseClass,
+		const QString &outputDirectory = QString());
+	void setPropertyGuid(const QString &guid);
 
 	void applyCompileDiagnostics(const std::vector<Codegen::CompileDiagnostic> &diagnostics);
 	void clearCompileDiagnostics();

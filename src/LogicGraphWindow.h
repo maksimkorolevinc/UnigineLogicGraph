@@ -2,6 +2,8 @@
 
 #include <QtNodes/Definitions>
 
+#include <UnigineCallback.h>
+
 #include <QLabel>
 #include <QPoint>
 #include <QPointF>
@@ -10,9 +12,12 @@
 #include <QWidget>
 
 #include <memory>
+#include <vector>
 
+class QAction;
 class QProcess;
 class QTabBar;
+class QTimer;
 
 namespace LogicGraph
 {
@@ -39,6 +44,7 @@ public:
 
 public Q_SLOTS:
 	void onNewGraph();
+	void onCreateNewGraphAsset();
 	void onOpenGraph();
 	void onSaveGraph();
 	void onSaveGraphAs();
@@ -46,6 +52,8 @@ public Q_SLOTS:
 	void onAutoLayout();
 	void onSpawnDemoBlueprint();
 	void onCompileBlueprint();
+	void onAttachToSelectedNodes();
+	void onOpenSelectedEditorAsset();
 	void onReloadCatalogs();
 	void onIndexProjectCSharp();
 	void onAddCommentBox();
@@ -74,6 +82,12 @@ private:
 	void rebuildGraphTabs();
 	bool saveToFile(const QString &filePath);
 	bool loadFromFile(const QString &filePath);
+	bool confirmDiscardChanges();
+	void markDirty(bool dirty);
+	void updateWindowTitle();
+	void updateSceneSelectionActions();
+	void tryCompletePendingAttach();
+	void clearPendingAttach();
 	QString defaultGraphsDirectory() const;
 	QString resolvedProjectDataDir() const;
 	QStringList discoverCatalogDirectories() const;
@@ -92,8 +106,18 @@ private:
 	QWidget *m_leftSidebar = nullptr;
 	QLabel *m_statusLabel = nullptr;
 	QLabel *m_zoomLabel = nullptr;
+	QAction *m_attachAction = nullptr;
+	QAction *m_openSelectedAssetAction = nullptr;
 	QProcess *m_indexerProcess = nullptr;
+	QTimer *m_pendingAttachTimeout = nullptr;
 	QString m_currentFilePath;
+	QString m_lastCompiledCsVirtualPath;
+	QString m_pendingAttachClassName;
+	QString m_pendingAttachCsVirtualPath;
+	std::vector<int> m_pendingAttachNodeIds;
+	bool m_dirty = false;
+	bool m_suppressDirtyTracking = false;
+	Unigine::EventConnections m_unigineConnections;
 };
 
 } // namespace LogicGraph

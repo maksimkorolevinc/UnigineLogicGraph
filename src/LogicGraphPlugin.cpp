@@ -33,6 +33,12 @@ bool LogicGraphPlugin::init()
 		connect(m_windowAction, &QAction::triggered, this, &LogicGraphPlugin::onToggleWindow);
 	}
 
+	if (QMenu *createMenu = WindowManager::findMenu(UnigineEditor::Constants::MM_CREATE))
+	{
+		m_createGraphAction = createMenu->addAction(QStringLiteral("Blueprint Graph..."));
+		connect(m_createGraphAction, &QAction::triggered, this, &LogicGraphPlugin::onCreateBlueprintAsset);
+	}
+
 	connect(WindowManager::instance(), &WindowManager::windowShown, this, &LogicGraphPlugin::onWindowShown);
 	connect(WindowManager::instance(), &WindowManager::windowHidden, this, &LogicGraphPlugin::onWindowHidden);
 
@@ -55,6 +61,19 @@ void LogicGraphPlugin::shutdown()
 		{
 			delete m_windowAction;
 			m_windowAction = nullptr;
+		}
+	}
+
+	if (m_createGraphAction)
+	{
+		if (QMenu *createMenu = WindowManager::findMenu(UnigineEditor::Constants::MM_CREATE))
+		{
+			createMenu->removeAction(m_createGraphAction);
+		}
+		if (m_createGraphAction)
+		{
+			delete m_createGraphAction;
+			m_createGraphAction = nullptr;
 		}
 	}
 
@@ -109,6 +128,15 @@ void LogicGraphPlugin::onWindowHidden(QWidget *widget)
 		m_windowAction->setChecked(false);
 		m_windowAction->blockSignals(prev);
 	}
+}
+
+void LogicGraphPlugin::onCreateBlueprintAsset()
+{
+	if (!m_window)
+		return;
+	WindowManager::show(m_window);
+	WindowManager::activate(m_window);
+	m_window->onCreateNewGraphAsset();
 }
 
 } // namespace LogicGraph

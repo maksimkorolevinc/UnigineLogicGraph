@@ -8,10 +8,14 @@
 #include "editor/CompileOutputPanel.h"
 #include "editor/DetailsPanel.h"
 #include "editor/MyBlueprintPanel.h"
+#include "editor/UnigineBridge.h"
 
 #include <UnigineEngine.h>
 #include <UnigineFileSystem.h>
 #include <UnigineLog.h>
+#include <UnigineProperties.h>
+#include <editor/UnigineAssetManager.h>
+#include <editor/UnigineSelection.h>
 
 #include <QtNodes/UndoCommands>
 #include <QtNodes/internal/NodeGraphicsObject.hpp>
@@ -32,6 +36,7 @@
 #include <QMessageBox>
 #include <QProcess>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QShortcut>
 #include <QSplitter>
 #include <QTabBar>
@@ -64,6 +69,26 @@ namespace LogicGraph
 
 namespace
 {
+
+QString sanitizeClassNameFromFile(const QString &filePath)
+{
+	QString stem = QFileInfo(filePath).completeBaseName().trimmed();
+	stem.replace(QRegularExpression(QStringLiteral("[^A-Za-z0-9_]+")), QStringLiteral("_"));
+	QStringList parts = stem.split(QLatin1Char('_'), Qt::SkipEmptyParts);
+	QString camel;
+	for (QString part : parts)
+	{
+		if (part.isEmpty())
+			continue;
+		part[0] = part[0].toUpper();
+		camel += part;
+	}
+	if (camel.isEmpty())
+		return QStringLiteral("NewBlueprintComponent");
+	if (camel[0].isDigit())
+		camel.prepend(QLatin1Char('_'));
+	return camel;
+}
 
 QString currentModuleDirectory()
 {
@@ -269,6 +294,11 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	QAction *compileAct = toolbar->addAction(QStringLiteral("Compile"), this, &LogicGraphWindow::onCompileBlueprint);
 	if (QWidget *compileBtn = toolbar->widgetForAction(compileAct))
 		compileBtn->setObjectName(QStringLiteral("LogicGraphCompileButton"));
+	m_attachAction = toolbar->addAction(QStringLiteral("Attach to Selected"), this, &LogicGraphWindow::onAttachToSelectedNodes);
+	m_attachAction->setToolTip(QStringLiteral("Attach this compiled component to currently selected node(s) in the UNIGINE scene"));
+	m_openSelectedAssetAction = toolbar->addAction(QStringLiteral("Open Asset"), this, &LogicGraphWindow::onOpenSelectedEditorAsset);
+	m_openSelectedAssetAction->setVisible(false);
+	toolbar->addSeparator();
 	toolbar->addAction(QStringLiteral("Index Project C#"), this, &LogicGraphWindow::onIndexProjectCSharp);
 	toolbar->addAction(QStringLiteral("Reload Catalogs"), this, &LogicGraphWindow::onReloadCatalogs);
 
@@ -336,6 +366,8 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 
 	// Signal wiring
 	connect(m_palette, &NodePaletteWidget::nodeDoubleClicked, this, &LogicGraphWindow::onSpawnNodeAtCenter);
+	connect(m_palette, &NodePaletteWidget::blueprintDoubleClicked, this, &LogicGraphWindow::onGraphFileDropped);
+	connect(m_palette, &NodePaletteWidget::newBlueprintRequested, this, &LogicGraphWindow::onCreateNewGraphAsset);
 	connect(m_palette, &NodePaletteWidget::scriptDoubleClicked, this, &LogicGraphWindow::onScriptDoubleClicked);
 	connect(m_palette, &NodePaletteWidget::indexProjectRequested, this, &LogicGraphWindow::onIndexProjectCSharp);
 	connect(m_view, &LogicGraphView::nodeTypeDropped, this, &LogicGraphWindow::onNodeTypeDropped);
@@ -368,14 +400,42 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 		}
 	});
 
-	connect(m_graphModel.get(), &QtNodes::AbstractGraphModel::nodeCreated, this, [this](QtNodes::NodeId) {
+	auto markModelDirty = [this]() {
+		if (!m_suppressDirtyTracking)
+			markDirty(true);
+	};
+
+	connect(m_graphModel.get(), &QtNodes::AbstractGraphModel::nodeCreated, this, [this, markModelDirty](QtNodes::NodeId) {
+		markModelDirty();
 		updateStatusBar();
 	});
-	connect(m_graphModel.get(), &QtNodes::AbstractGraphModel::nodeDeleted, this, [this](QtNodes::NodeId) {
+	connect(m_graphModel.get(), &QtNodes::AbstractGraphModel::nodeDeleted, this, [this, markModelDirty](QtNodes::NodeId) {
+		markModelDirty();
 		updateStatusBar();
 	});
-	connect(m_graphModel.get(), &Editor::BlueprintGraphModel::documentMetaChanged, this, &LogicGraphWindow::updateStatusBar);
-	connect(m_graphModel.get(), &Editor::BlueprintGraphModel::graphsChanged, this, &LogicGraphWindow::rebuildGraphTabs);
+	connect(m_graphModel.get(), &QtNodes::AbstractGraphModel::connectionCreated, this, [markModelDirty](QtNodes::ConnectionId const &) {
+		markModelDirty();
+	});
+	connect(m_graphModel.get(), &QtNodes::AbstractGraphModel::connectionDeleted, this, [markModelDirty](QtNodes::ConnectionId const &) {
+		markModelDirty();
+	});
+	connect(m_graphModel.get(), &QtNodes::AbstractGraphModel::nodePositionUpdated, this, [markModelDirty](QtNodes::NodeId) {
+		markModelDirty();
+	});
+	connect(m_graphModel.get(), &Editor::BlueprintGraphModel::variablesChanged, this, markModelDirty);
+	connect(m_graphModel.get(), &Editor::BlueprintGraphModel::commentsChanged, this, markModelDirty);
+	connect(m_graphModel.get(), &Editor::BlueprintGraphModel::commentBoxUpdated, this, [markModelDirty](quint64) {
+		markModelDirty();
+	});
+	connect(m_graphModel.get(), &Editor::BlueprintGraphModel::documentMetaChanged, this, [this, markModelDirty]() {
+		markModelDirty();
+		updateWindowTitle();
+		updateStatusBar();
+	});
+	connect(m_graphModel.get(), &Editor::BlueprintGraphModel::graphsChanged, this, [this, markModelDirty]() {
+		markModelDirty();
+		rebuildGraphTabs();
+	});
 	connect(m_graphModel.get(), &Editor::BlueprintGraphModel::activeGraphChanged, this, [this](const QString &) {
 		rebuildGraphTabs();
 		updateStatusBar();
@@ -401,13 +461,117 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	auto *commentSc = new QShortcut(QKeySequence(Qt::Key_C), m_view, nullptr, nullptr, Qt::WidgetWithChildrenShortcut);
 	connect(commentSc, &QShortcut::activated, this, &LogicGraphWindow::onAddCommentBox);
 
+	m_pendingAttachTimeout = new QTimer(this);
+	m_pendingAttachTimeout->setSingleShot(true);
+	connect(m_pendingAttachTimeout, &QTimer::timeout, this, [this]() {
+		if (!m_pendingAttachClassName.isEmpty())
+		{
+			if (m_compileOutput)
+			{
+				m_compileOutput->appendStatusMessage(
+					QStringLiteral("[Scene] Timed out waiting for UNIGINE to compile '%1'. Check Editor console for C# errors, then click Attach again.")
+						.arg(m_pendingAttachClassName),
+					true);
+			}
+			clearPendingAttach();
+		}
+	});
+
+	if (UnigineEditor::Selection *sel = UnigineEditor::Selection::instance())
+		connect(sel, &UnigineEditor::Selection::changed, this, &LogicGraphWindow::updateSceneSelectionActions);
+
+	auto scheduleSceneAndAssetSync = [this]() {
+		QTimer::singleShot(0, this, [this]() {
+			if (m_palette)
+			{
+				m_palette->refreshProjectBlueprints();
+				m_palette->refreshProjectScripts();
+			}
+			if (m_detailsPanel)
+				m_detailsPanel->refresh();
+			tryCompletePendingAttach();
+		});
+	};
+
+	Unigine::Properties::getEventCreated().connect(
+		m_unigineConnections,
+		[scheduleSceneAndAssetSync](const Unigine::PropertyPtr &) {
+			scheduleSceneAndAssetSync();
+		});
+
+	if (UnigineEditor::AssetManager::isInitialized())
+	{
+		UnigineEditor::AssetManager::getEventProcessEnd().connect(
+			m_unigineConnections,
+			[scheduleSceneAndAssetSync]() {
+				scheduleSceneAndAssetSync();
+			});
+		UnigineEditor::AssetManager::getEventAssetAdded().connect(
+			m_unigineConnections,
+			[this](const char *vpath) {
+				if (!vpath)
+					return;
+				const QString s = QString::fromUtf8(vpath);
+				if (!s.endsWith(QStringLiteral(".ugraph"), Qt::CaseInsensitive) &&
+					!s.endsWith(QStringLiteral(".cs"), Qt::CaseInsensitive))
+				{
+					return;
+				}
+				QTimer::singleShot(0, this, [this]() {
+					if (m_palette)
+					{
+						m_palette->refreshProjectBlueprints();
+						m_palette->refreshProjectScripts();
+					}
+					tryCompletePendingAttach();
+				});
+			});
+		UnigineEditor::AssetManager::getEventAssetRemoved().connect(
+			m_unigineConnections,
+			[this](const char *vpath) {
+				if (!vpath)
+					return;
+				const QString s = QString::fromUtf8(vpath);
+				if (!s.endsWith(QStringLiteral(".ugraph"), Qt::CaseInsensitive) &&
+					!s.endsWith(QStringLiteral(".cs"), Qt::CaseInsensitive))
+				{
+					return;
+				}
+				QTimer::singleShot(0, this, [this]() {
+					if (m_palette)
+					{
+						m_palette->refreshProjectBlueprints();
+						m_palette->refreshProjectScripts();
+					}
+				});
+			});
+		UnigineEditor::AssetManager::getEventAssetMoved().connect(
+			m_unigineConnections,
+			[this](const char *, const char *) {
+				QTimer::singleShot(0, this, [this]() {
+					if (m_palette)
+					{
+						m_palette->refreshProjectBlueprints();
+						m_palette->refreshProjectScripts();
+					}
+				});
+			});
+	}
+
 	rebuildGraphTabs();
+	updateWindowTitle();
+	updateSceneSelectionActions();
 	updateStatusBar();
 	updateZoomLabel(m_view->getScale());
 }
 
 LogicGraphWindow::~LogicGraphWindow()
 {
+	m_unigineConnections.disconnectAll();
+	if (UnigineEditor::Selection *sel = UnigineEditor::Selection::instance())
+		disconnect(sel, nullptr, this, nullptr);
+	if (m_pendingAttachTimeout)
+		m_pendingAttachTimeout->stop();
 	if (m_indexerProcess)
 	{
 		m_indexerProcess->disconnect(this);
@@ -538,15 +702,68 @@ QString LogicGraphWindow::defaultGraphsDirectory() const
 
 void LogicGraphWindow::onNewGraph()
 {
+	if (!confirmDiscardChanges())
+		return;
+	clearPendingAttach();
+	m_suppressDirtyTracking = true;
 	m_scene->clearScene();
 	m_graphModel->clearDocument();
 	m_compileOutput->clear();
 	m_currentFilePath.clear();
+	m_lastCompiledCsVirtualPath.clear();
+	m_suppressDirtyTracking = false;
+	markDirty(false);
 	updateStatusBar();
+}
+
+void LogicGraphWindow::onCreateNewGraphAsset()
+{
+	if (!confirmDiscardChanges())
+		return;
+
+	const QString startDir = QDir(defaultGraphsDirectory()).filePath(QStringLiteral("NewBlueprintComponent.ugraph"));
+	QString filePath = QFileDialog::getSaveFileName(
+		this,
+		QStringLiteral("Create UNIGINE Blueprint Graph"),
+		startDir,
+		QStringLiteral("UNIGINE Logic Graph (*.ugraph)"));
+	if (filePath.isEmpty())
+		return;
+
+	if (!filePath.endsWith(QStringLiteral(".ugraph"), Qt::CaseInsensitive))
+		filePath += QStringLiteral(".ugraph");
+
+	clearPendingAttach();
+	Core::BlueprintDocument freshDoc;
+	freshDoc.className = sanitizeClassNameFromFile(filePath);
+	freshDoc.outputDirectory = Editor::UnigineBridge::toVirtualAssetPath(QFileInfo(filePath).absolutePath());
+
+	m_suppressDirtyTracking = true;
+	m_scene->clearScene();
+	m_compileOutput->clear();
+	m_graphModel->loadDocument(std::move(freshDoc));
+	m_lastCompiledCsVirtualPath.clear();
+	m_suppressDirtyTracking = false;
+
+	if (!saveToFile(filePath))
+	{
+		QMessageBox::warning(this, QStringLiteral("Logic Graph"), QStringLiteral("Failed to create graph:\n%1").arg(filePath));
+		markDirty(true);
+		return;
+	}
+
+	if (m_compileOutput)
+	{
+		m_compileOutput->appendStatusMessage(
+			QStringLiteral("[Asset] Created Blueprint '%1' (%2)").arg(QFileInfo(filePath).fileName(), m_graphModel->document().className));
+	}
 }
 
 void LogicGraphWindow::onOpenGraph()
 {
+	if (!confirmDiscardChanges())
+		return;
+
 	const QString filePath = QFileDialog::getOpenFileName(
 		this,
 		QStringLiteral("Open Blueprint Graph"),
@@ -556,7 +773,8 @@ void LogicGraphWindow::onOpenGraph()
 	if (filePath.isEmpty())
 		return;
 
-	onGraphFileDropped(filePath);
+	if (!loadFromFile(filePath))
+		QMessageBox::warning(this, QStringLiteral("Logic Graph"), QStringLiteral("Failed to load graph:\n%1").arg(filePath));
 }
 
 void LogicGraphWindow::onSaveGraph()
@@ -694,10 +912,17 @@ void LogicGraphWindow::onAutoLayout()
 
 void LogicGraphWindow::onSpawnDemoBlueprint()
 {
+	if (!confirmDiscardChanges())
+		return;
+	clearPendingAttach();
+	m_suppressDirtyTracking = true;
 	m_scene->clearScene();
 	m_currentFilePath.clear();
+	m_lastCompiledCsVirtualPath.clear();
 	m_compileOutput->clear();
 	m_graphModel->loadDocument(buildDemoBlueprintDocument());
+	m_suppressDirtyTracking = false;
+	markDirty(false);
 	onFitView();
 	updateStatusBar();
 }
@@ -724,9 +949,23 @@ void LogicGraphWindow::onCompileBlueprint()
 		return;
 	}
 
-	QString outDir = !m_currentFilePath.isEmpty()
-		? QFileInfo(m_currentFilePath).absolutePath()
-		: defaultGraphsDirectory();
+	QString outDir;
+	const QString configuredOut = m_graphModel->document().outputDirectory.trimmed();
+	if (!configuredOut.isEmpty())
+	{
+		if (QFileInfo(configuredOut).isAbsolute())
+			outDir = configuredOut;
+		else
+			outDir = QDir(resolvedProjectDataDir()).filePath(configuredOut);
+	}
+	else if (!m_currentFilePath.isEmpty())
+	{
+		outDir = QFileInfo(m_currentFilePath).absolutePath();
+	}
+	else
+	{
+		outDir = defaultGraphsDirectory();
+	}
 
 	const QString targetPath = QDir(outDir).filePath(result.fileName);
 	QDir().mkpath(outDir);
@@ -742,10 +981,119 @@ void LogicGraphWindow::onCompileBlueprint()
 	ts << result.generatedCode;
 	f.close();
 
+	m_lastCompiledCsVirtualPath = Editor::UnigineBridge::toVirtualAssetPath(targetPath);
+	const bool notified = Editor::UnigineBridge::notifyAssetSaved(targetPath);
+
+	if (const Unigine::PropertyPtr existingProp = Editor::UnigineBridge::findCompiledComponentProperty(
+			m_graphModel->document().className,
+			m_lastCompiledCsVirtualPath,
+			m_graphModel->document().propertyGuid))
+	{
+		const QString propGuid = QString::fromUtf8(existingProp->getGUID().makeString().get());
+		if (!propGuid.isEmpty() && m_graphModel->document().propertyGuid != propGuid)
+		{
+			m_suppressDirtyTracking = true;
+			m_graphModel->setPropertyGuid(propGuid);
+			m_suppressDirtyTracking = false;
+		}
+	}
+
+	if (m_pendingAttachClassName == m_graphModel->document().className)
+	{
+		m_pendingAttachCsVirtualPath = m_lastCompiledCsVirtualPath;
+		tryCompletePendingAttach();
+	}
+
 	m_compileOutput->setCompileResult(result, targetPath);
+	if (notified)
+		m_compileOutput->appendStatusMessage(QStringLiteral("[Asset] Synced %1 with UNIGINE AssetManager").arg(m_lastCompiledCsVirtualPath));
+	if (m_palette)
+		m_palette->refreshProjectScripts();
+	if (m_detailsPanel)
+		m_detailsPanel->refresh();
+
 	Unigine::Log::message("[LogicGraph] Compiled '%s' -> %s\n",
 		result.fileName.toUtf8().constData(),
 		targetPath.toUtf8().constData());
+}
+
+void LogicGraphWindow::onAttachToSelectedNodes()
+{
+	if (!m_graphModel)
+		return;
+
+	const std::vector<int> nodeIds = Editor::UnigineBridge::selectedSceneNodeIds();
+	if (nodeIds.empty())
+	{
+		if (m_compileOutput)
+		{
+			m_compileOutput->appendStatusMessage(
+				QStringLiteral("[Scene] Select one or more nodes in World Hierarchy or Viewport first."),
+				true);
+		}
+		return;
+	}
+
+	const auto &doc = m_graphModel->document();
+	if (const Unigine::PropertyPtr prop = Editor::UnigineBridge::findCompiledComponentProperty(
+			doc.className,
+			m_lastCompiledCsVirtualPath,
+			doc.propertyGuid))
+	{
+		const QString propGuid = QString::fromUtf8(prop->getGUID().makeString().get());
+		if (!propGuid.isEmpty() && doc.propertyGuid != propGuid)
+		{
+			m_suppressDirtyTracking = true;
+			m_graphModel->setPropertyGuid(propGuid);
+			m_suppressDirtyTracking = false;
+		}
+
+		const auto res = Editor::UnigineBridge::attachPropertyToNodes(prop, nodeIds);
+		if (m_compileOutput)
+		{
+			if (!res.ok)
+			{
+				m_compileOutput->appendStatusMessage(QStringLiteral("[Scene] Attach failed: %1").arg(res.error), true);
+			}
+			else if (res.attachedCount > 0)
+			{
+				m_compileOutput->appendStatusMessage(
+					QStringLiteral("[Scene] Attached '%1' to %2 node(s): %3")
+						.arg(doc.className)
+						.arg(res.attachedCount)
+						.arg(res.attachedNodeNames.join(QStringLiteral(", "))));
+			}
+			else
+			{
+				m_compileOutput->appendStatusMessage(
+					QStringLiteral("[Scene] '%1' is already attached to selected node(s).").arg(doc.className));
+			}
+		}
+		return;
+	}
+
+	m_pendingAttachClassName = doc.className;
+	m_pendingAttachCsVirtualPath = m_lastCompiledCsVirtualPath;
+	m_pendingAttachNodeIds = nodeIds;
+	if (m_pendingAttachTimeout)
+		m_pendingAttachTimeout->start(60000);
+
+	if (m_compileOutput)
+	{
+		m_compileOutput->appendStatusMessage(
+			QStringLiteral("[Scene] Compiling '%1' and waiting for UNIGINE C# compilation before attaching to %2 node(s)...")
+				.arg(doc.className)
+				.arg(nodeIds.size()));
+	}
+	onCompileBlueprint();
+}
+
+void LogicGraphWindow::onOpenSelectedEditorAsset()
+{
+	const QString path = Editor::UnigineBridge::selectedBlueprintAssetPathFromEditor();
+	if (path.isEmpty())
+		return;
+	onGraphFileDropped(path);
 }
 
 void LogicGraphWindow::onReloadCatalogs()
@@ -1014,6 +1362,15 @@ void LogicGraphWindow::onScriptDoubleClicked(const QString &scriptFilePath)
 
 void LogicGraphWindow::onGraphFileDropped(const QString &filePath)
 {
+	if (filePath.isEmpty())
+		return;
+	if (!m_currentFilePath.isEmpty() &&
+		QFileInfo(filePath).absoluteFilePath() == QFileInfo(m_currentFilePath).absoluteFilePath())
+	{
+		return;
+	}
+	if (!confirmDiscardChanges())
+		return;
 	if (!loadFromFile(filePath))
 	{
 		QMessageBox::warning(this, QStringLiteral("Logic Graph"), QStringLiteral("Failed to load graph:\n%1").arg(filePath));
@@ -1189,6 +1546,146 @@ void LogicGraphWindow::onDiagnosticActivated(const QString &graphId, QtNodes::No
 	m_detailsPanel->inspectNode(nodeId);
 }
 
+bool LogicGraphWindow::confirmDiscardChanges()
+{
+	if (!m_dirty || !m_graphModel)
+		return true;
+
+	const QMessageBox::StandardButton choice = QMessageBox::question(
+		this,
+		QStringLiteral("Unsaved Blueprint Changes"),
+		QStringLiteral("Blueprint '%1' has unsaved changes. Save before continuing?")
+			.arg(m_graphModel->document().className),
+		QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel,
+		QMessageBox::Save);
+
+	if (choice == QMessageBox::Cancel)
+		return false;
+	if (choice == QMessageBox::Save)
+	{
+		onSaveGraph();
+		return !m_dirty;
+	}
+	return true;
+}
+
+void LogicGraphWindow::markDirty(bool dirty)
+{
+	if (m_dirty == dirty)
+		return;
+	m_dirty = dirty;
+	updateWindowTitle();
+	updateStatusBar();
+}
+
+void LogicGraphWindow::updateWindowTitle()
+{
+	if (!m_graphModel)
+		return;
+
+	const QString name = m_currentFilePath.isEmpty()
+		? m_graphModel->document().className
+		: QFileInfo(m_currentFilePath).fileName();
+	setWindowTitle(QStringLiteral("Logic Graph - %1%2").arg(name, m_dirty ? QStringLiteral("*") : QString()));
+}
+
+void LogicGraphWindow::updateSceneSelectionActions()
+{
+	if (m_attachAction)
+	{
+		const QStringList names = Editor::UnigineBridge::selectedSceneNodeNames();
+		if (names.isEmpty())
+		{
+			m_attachAction->setText(QStringLiteral("Attach to Selected"));
+			m_attachAction->setToolTip(QStringLiteral("Select node(s) in World Hierarchy or Viewport, then attach this Blueprint component"));
+		}
+		else if (names.size() == 1)
+		{
+			QString shortName = names.first();
+			if (shortName.size() > 18)
+				shortName = shortName.left(15) + QStringLiteral("...");
+			m_attachAction->setText(QStringLiteral("Attach to '%1'").arg(shortName));
+			m_attachAction->setToolTip(QStringLiteral("Attach component to selected node '%1'").arg(names.first()));
+		}
+		else
+		{
+			m_attachAction->setText(QStringLiteral("Attach (%1 nodes)").arg(names.size()));
+			m_attachAction->setToolTip(QStringLiteral("Attach component to %1 selected nodes").arg(names.size()));
+		}
+	}
+
+	if (m_openSelectedAssetAction)
+	{
+		const QString bpPath = Editor::UnigineBridge::selectedBlueprintAssetPathFromEditor();
+		if (bpPath.isEmpty())
+		{
+			m_openSelectedAssetAction->setVisible(false);
+		}
+		else
+		{
+			m_openSelectedAssetAction->setText(QStringLiteral("Open '%1'").arg(QFileInfo(bpPath).fileName()));
+			m_openSelectedAssetAction->setToolTip(bpPath);
+			m_openSelectedAssetAction->setVisible(true);
+		}
+	}
+}
+
+void LogicGraphWindow::clearPendingAttach()
+{
+	m_pendingAttachClassName.clear();
+	m_pendingAttachCsVirtualPath.clear();
+	m_pendingAttachNodeIds.clear();
+	if (m_pendingAttachTimeout)
+		m_pendingAttachTimeout->stop();
+}
+
+void LogicGraphWindow::tryCompletePendingAttach()
+{
+	if (m_pendingAttachClassName.isEmpty() || !m_graphModel)
+		return;
+
+	const Unigine::PropertyPtr prop = Editor::UnigineBridge::findCompiledComponentProperty(
+		m_pendingAttachClassName,
+		m_pendingAttachCsVirtualPath,
+		QString());
+	if (!prop)
+		return;
+
+	const QString propGuid = QString::fromUtf8(prop->getGUID().makeString().get());
+	if (!propGuid.isEmpty() &&
+		m_graphModel->document().className == m_pendingAttachClassName &&
+		m_graphModel->document().propertyGuid != propGuid)
+	{
+		m_suppressDirtyTracking = true;
+		m_graphModel->setPropertyGuid(propGuid);
+		m_suppressDirtyTracking = false;
+	}
+
+	const auto res = Editor::UnigineBridge::attachPropertyToNodes(prop, m_pendingAttachNodeIds);
+	if (m_compileOutput)
+	{
+		if (!res.ok)
+		{
+			m_compileOutput->appendStatusMessage(QStringLiteral("[Scene] Deferred attach failed: %1").arg(res.error), true);
+		}
+		else if (res.attachedCount > 0)
+		{
+			m_compileOutput->appendStatusMessage(
+				QStringLiteral("[Scene] Component ready — attached '%1' to %2 node(s): %3")
+					.arg(m_pendingAttachClassName)
+					.arg(res.attachedCount)
+					.arg(res.attachedNodeNames.join(QStringLiteral(", "))));
+		}
+		else
+		{
+			m_compileOutput->appendStatusMessage(
+				QStringLiteral("[Scene] '%1' is already attached to selected node(s).").arg(m_pendingAttachClassName));
+		}
+	}
+
+	clearPendingAttach();
+}
+
 bool LogicGraphWindow::saveToFile(const QString &filePath)
 {
 	QFile file(filePath);
@@ -1199,7 +1696,12 @@ bool LogicGraphWindow::saveToFile(const QString &filePath)
 	file.write(QJsonDocument(docJson).toJson(QJsonDocument::Indented));
 	file.close();
 
-	m_currentFilePath = filePath;
+	m_currentFilePath = QFileInfo(filePath).absoluteFilePath();
+	Editor::UnigineBridge::notifyAssetSaved(m_currentFilePath);
+	if (m_palette)
+		m_palette->refreshProjectBlueprints();
+	markDirty(false);
+	updateWindowTitle();
 	updateStatusBar();
 	return true;
 }
@@ -1233,12 +1735,21 @@ bool LogicGraphWindow::loadFromFile(const QString &filePath)
 		return false;
 	}
 
+	clearPendingAttach();
+	m_suppressDirtyTracking = true;
 	m_scene->clearScene();
 	m_compileOutput->clear();
 	m_graphModel->loadDocument(std::move(*parsed));
-	m_currentFilePath = filePath;
+	m_currentFilePath = QFileInfo(filePath).absoluteFilePath();
+	m_lastCompiledCsVirtualPath.clear();
+	m_suppressDirtyTracking = false;
+
+	markDirty(false);
+	updateWindowTitle();
 	onFitView();
 	updateStatusBar();
+	if (m_detailsPanel)
+		m_detailsPanel->refresh();
 	return true;
 }
 
@@ -1249,9 +1760,10 @@ void LogicGraphWindow::updateStatusBar()
 
 	const size_t nodeCount = m_graphModel->allNodeIds().size();
 	const size_t catalogCount = m_graphModel->catalog().allNodes().size();
-	const QString fileText = m_currentFilePath.isEmpty()
+	const QString baseText = m_currentFilePath.isEmpty()
 		? m_graphModel->document().className
 		: QFileInfo(m_currentFilePath).fileName();
+	const QString fileText = m_dirty ? (baseText + QLatin1Char('*')) : baseText;
 
 	m_statusLabel->setText(
 		QStringLiteral("%1   |   %2   |   Nodes: %3   |   Catalog: %4   |   Compile: F7 / Ctrl+B   |   Frame: F   |   Dup: Ctrl+D")

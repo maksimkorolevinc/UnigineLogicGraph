@@ -151,6 +151,8 @@ set(PLUGIN_SOURCES
 	src/editor/DetailsPanel.cpp
 	src/editor/MyBlueprintPanel.h
 	src/editor/MyBlueprintPanel.cpp
+	src/editor/UnigineBridge.h
+	src/editor/UnigineBridge.cpp
 )
 
 add_library(CustomLogicGraph_editorplugin SHARED ${PLUGIN_SOURCES})

@@ -230,12 +230,14 @@ BlueprintDocument buildSampleBlueprintMover()
 
 void testDocumentJsonRoundTrip()
 {
-	const BlueprintDocument original = buildSampleBlueprintMover();
+	BlueprintDocument original = buildSampleBlueprintMover();
+	original.outputDirectory = QStringLiteral("components/gameplay");
 	const QJsonObject json = original.toJson();
 	QString err;
 	const auto parsed = BlueprintDocument::fromJson(json, &err);
 	LG_CHECK(parsed.has_value());
 	LG_CHECK(parsed->className == original.className);
+	LG_CHECK(parsed->outputDirectory == QStringLiteral("components/gameplay"));
 	LG_CHECK(parsed->variables.size() == original.variables.size());
 	LG_CHECK(parsed->eventGraph().nodes.size() == original.eventGraph().nodes.size());
 	LG_CHECK(parsed->eventGraph().wires.size() == original.eventGraph().wires.size());

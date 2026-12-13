@@ -103,6 +103,7 @@ public:
 	QString className = QStringLiteral("NewBlueprintComponent");
 	QString namespaceName;
 	QString baseClass = QStringLiteral("Component");
+	QString outputDirectory;
 	QString propertyGuid;
 	std::vector<VariableDecl> variables;
 	std::vector<FunctionGraph> graphs;

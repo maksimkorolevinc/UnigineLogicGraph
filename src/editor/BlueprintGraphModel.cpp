@@ -1207,12 +1207,31 @@ const Core::CommentBox *BlueprintGraphModel::findCommentBox(quint64 commentId) c
 void BlueprintGraphModel::setClassSettings(
 	const QString &className,
 	const QString &namespaceName,
-	const QString &baseClass)
+	const QString &baseClass,
+	const QString &outputDirectory)
 {
 	if (!className.trimmed().isEmpty())
 		m_doc.className = className.trimmed();
 	m_doc.namespaceName = namespaceName.trimmed();
 	m_doc.baseClass = baseClass.trimmed().isEmpty() ? QStringLiteral("Component") : baseClass.trimmed();
+
+	QString cleanOut = outputDirectory.trimmed();
+	cleanOut.replace(QLatin1Char('\\'), QLatin1Char('/'));
+	while (cleanOut.startsWith(QLatin1Char('/')))
+		cleanOut.remove(0, 1);
+	while (cleanOut.endsWith(QLatin1Char('/')))
+		cleanOut.chop(1);
+	m_doc.outputDirectory = cleanOut;
+
+	Q_EMIT documentMetaChanged();
+}
+
+void BlueprintGraphModel::setPropertyGuid(const QString &guid)
+{
+	const QString trimmed = guid.trimmed();
+	if (m_doc.propertyGuid == trimmed)
+		return;
+	m_doc.propertyGuid = trimmed;
 	Q_EMIT documentMetaChanged();
 }
 

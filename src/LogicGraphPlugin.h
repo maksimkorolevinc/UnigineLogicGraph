@@ -29,10 +29,12 @@ private Q_SLOTS:
 	void onToggleWindow(bool checked);
 	void onWindowShown(QWidget *widget);
 	void onWindowHidden(QWidget *widget);
+	void onCreateBlueprintAsset();
 
 private:
 	QPointer<LogicGraphWindow> m_window;
 	QPointer<QAction> m_windowAction;
+	QPointer<QAction> m_createGraphAction;
 };
 
 } // namespace LogicGraph

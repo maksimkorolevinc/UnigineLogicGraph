@@ -1,11 +1,14 @@
 #include "DetailsPanel.h"
 #include "BlueprintGraphModel.h"
+#include "UnigineBridge.h"
 
 #include <QAbstractButton>
 #include <QAbstractSpinBox>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDir>
 #include <QDoubleSpinBox>
+#include <QFileDialog>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QJsonArray>
@@ -482,20 +485,82 @@ void DetailsPanel::rebuildUi()
 		auto *baseEdit = new QLineEdit(m_model->document().baseClass, content);
 		baseEdit->setMinimumWidth(0);
 
-		auto applyClass = [this, classEdit, nsEdit, baseEdit]() {
+		auto *outRow = new QWidget(content);
+		outRow->setMinimumWidth(0);
+		outRow->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+		auto *outLayout = new QHBoxLayout(outRow);
+		outLayout->setContentsMargins(0, 0, 0, 0);
+		outLayout->setSpacing(3);
+
+		auto *outDirEdit = new QLineEdit(m_model->document().outputDirectory, outRow);
+		outDirEdit->setMinimumWidth(0);
+		outDirEdit->setPlaceholderText(QStringLiteral("Same as .ugraph (or logic_graphs)"));
+		auto *browseOutBtn = makeIconToolButton(
+			QStringLiteral("..."),
+			QStringLiteral("Choose C# output folder inside project data/"),
+			22,
+			outRow);
+		outLayout->addWidget(outDirEdit, 1);
+		outLayout->addWidget(browseOutBtn);
+
+		auto applyClass = [this, classEdit, nsEdit, baseEdit, outDirEdit]() {
 			if (!m_model)
 				return;
 			m_updatingFromUi = true;
-			m_model->setClassSettings(classEdit->text(), nsEdit->text(), baseEdit->text());
+			m_model->setClassSettings(classEdit->text(), nsEdit->text(), baseEdit->text(), outDirEdit->text());
 			m_updatingFromUi = false;
 		};
 		connect(classEdit, &QLineEdit::editingFinished, this, applyClass);
 		connect(nsEdit, &QLineEdit::editingFinished, this, applyClass);
 		connect(baseEdit, &QLineEdit::editingFinished, this, applyClass);
+		connect(outDirEdit, &QLineEdit::editingFinished, this, applyClass);
+		connect(browseOutBtn, &QToolButton::clicked, this, [this, outDirEdit, applyClass]() {
+			const QString dataRoot = UnigineBridge::resolvedProjectDataDir();
+			QString startDir = dataRoot;
+			if (!outDirEdit->text().trimmed().isEmpty())
+			{
+				const QString candidate = QDir(dataRoot).filePath(outDirEdit->text().trimmed());
+				if (QDir(candidate).exists())
+					startDir = candidate;
+			}
+			const QString chosen = QFileDialog::getExistingDirectory(
+				this,
+				QStringLiteral("Select C# Output Folder (inside data/)"),
+				startDir);
+			if (chosen.isEmpty())
+				return;
+			QString rel = UnigineBridge::toVirtualAssetPath(chosen);
+			if (rel.isEmpty() && QDir::cleanPath(chosen).compare(QDir::cleanPath(dataRoot), Qt::CaseInsensitive) == 0)
+				rel = QString();
+			outDirEdit->setText(rel.isEmpty() ? QDir::cleanPath(chosen) : rel);
+			applyClass();
+		});
+
+		auto *statusLbl = new QLabel(content);
+		statusLbl->setWordWrap(true);
+		const Unigine::PropertyPtr compiledProp = UnigineBridge::findCompiledComponentProperty(
+			m_model->document().className,
+			QString(),
+			m_model->document().propertyGuid);
+		if (compiledProp)
+		{
+			const QString propName = QString::fromUtf8(compiledProp->getName() ? compiledProp->getName() : "");
+			const QString propGuid = QString::fromUtf8(compiledProp->getGUID().makeString().get());
+			statusLbl->setText(QStringLiteral("Ready (%1)").arg(propName.isEmpty() ? m_model->document().className : propName));
+			statusLbl->setToolTip(QStringLiteral("UNIGINE Property GUID: %1").arg(propGuid));
+			statusLbl->setStyleSheet(QStringLiteral("QLabel { color: #93D73B; font-size: 11px; }"));
+		}
+		else
+		{
+			statusLbl->setText(QStringLiteral("Not compiled yet (F7 / Compile)"));
+			statusLbl->setProperty("lgRole", QStringLiteral("muted"));
+		}
 
 		form->addRow(QStringLiteral("Class Name"), classEdit);
 		form->addRow(QStringLiteral("Namespace"), nsEdit);
 		form->addRow(QStringLiteral("Base Class"), baseEdit);
+		form->addRow(QStringLiteral("Output Folder"), outRow);
+		form->addRow(QStringLiteral("Component"), statusLbl);
 		root->addLayout(form);
 	}
 	else if (m_mode == Mode::Variable)
