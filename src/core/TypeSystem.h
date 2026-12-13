@@ -13,6 +13,27 @@ namespace LogicGraph::Core
 
 using TypeId = QString;
 
+inline bool isArrayTypeId(const TypeId &id)
+{
+	return id.startsWith(QStringLiteral("array<")) && id.endsWith(QLatin1Char('>')) && id.size() > 7;
+}
+
+inline TypeId arrayElementTypeId(const TypeId &id)
+{
+	if (!isArrayTypeId(id))
+		return {};
+	return id.mid(6, id.size() - 7);
+}
+
+inline TypeId makeArrayTypeId(const TypeId &elemTypeId)
+{
+	if (elemTypeId.isEmpty())
+		return {};
+	if (isArrayTypeId(elemTypeId))
+		return elemTypeId;
+	return QStringLiteral("array<%1>").arg(elemTypeId);
+}
+
 struct TypeDescriptor
 {
 	TypeId id;
@@ -42,6 +63,13 @@ public:
 
 	const TypeDescriptor *findType(const TypeId &id) const;
 	std::vector<const TypeDescriptor *> allTypes() const;
+
+	bool isValidType(const TypeId &id) const;
+	bool isWildcardType(const TypeId &id) const;
+	bool isReferenceType(const TypeId &id) const;
+	QString displayNameForType(const TypeId &id) const;
+	QString csharpTypeFor(const TypeId &id) const;
+	QString colorHexForType(const TypeId &id) const;
 
 	bool isSubtypeOf(const TypeId &derived, const TypeId &base) const;
 	bool canConnect(const TypeId &outType, const TypeId &inType) const;

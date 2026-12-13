@@ -505,6 +505,34 @@ public:
 	}
 	bool inCallbackScope() const override { return m_callbackDepth > 0; }
 
+	void enterLoopScope(quint64 loopNodeId) override
+	{
+		m_loopStack.push_back({loopNodeId, m_callbackDepth});
+	}
+
+	void leaveLoopScope(quint64 loopNodeId) override
+	{
+		if (!m_loopStack.empty() && m_loopStack.back().loopNodeId == loopNodeId)
+			m_loopStack.pop_back();
+	}
+
+	bool isInsideLoop(quint64 loopNodeId) const override
+	{
+		for (const LoopScopeEntry &e : m_loopStack)
+		{
+			if (e.loopNodeId == loopNodeId && e.callbackDepth == m_callbackDepth)
+				return true;
+		}
+		return false;
+	}
+
+	bool isInnermostLoop(quint64 loopNodeId) const override
+	{
+		return !m_loopStack.empty() &&
+			m_loopStack.back().loopNodeId == loopNodeId &&
+			m_loopStack.back().callbackDepth == m_callbackDepth;
+	}
+
 	void addDiagnostic(DiagnosticSeverity severity, quint64 nodeId, const QString &message, const QString &pinId = {}) override
 	{
 		m_diagnostics.push_back(CompileDiagnostic{severity, nodeId, pinId, message, m_graph.id});
@@ -737,6 +765,13 @@ private:
 					continue;
 				for (const Core::Wire *w : m_graph.outgoingWires(u, p.id))
 				{
+					if (w->toPinId == QStringLiteral("break") ||
+						w->toPinId == QStringLiteral("cancel") ||
+						w->toPinId == QStringLiteral("reset") ||
+						w->toPinId == QStringLiteral("unbind"))
+					{
+						continue;
+					}
 					if (w->toNodeId != 0 && !dist.count(w->toNodeId))
 					{
 						dist[w->toNodeId] = d + 1;
@@ -767,6 +802,12 @@ private:
 	std::vector<ScopeFrame> m_scopes;
 	std::unordered_set<quint64> m_activePureEval;
 	QStringList m_lines;
+	struct LoopScopeEntry
+	{
+		quint64 loopNodeId = 0;
+		int callbackDepth = 0;
+	};
+	std::vector<LoopScopeEntry> m_loopStack;
 	int m_indentLevel = 0;
 	int m_callbackDepth = 0;
 };
@@ -1039,6 +1080,71 @@ void ensureNamedTimerRuntime(CSharpEmitContext &ctx)
 	});
 }
 
+void ensureIsValidHelper(CSharpEmitContext &ctx)
+{
+	ctx.requireHelperMethod(QStringLiteral("_isValidObject"), {
+		QStringLiteral("private static bool _IsValidObject(object obj)"),
+		QStringLiteral("{"),
+		QStringLiteral("\tif (obj == null)"),
+		QStringLiteral("\t\treturn false;"),
+		QStringLiteral("\tif (obj is Node n)"),
+		QStringLiteral("\t\treturn !n.IsDeleted;"),
+		QStringLiteral("\tif (obj is Component c)"),
+		QStringLiteral("\t\treturn c.node != null && !c.node.IsDeleted;"),
+		QStringLiteral("\treturn true;"),
+		QStringLiteral("}")
+	});
+}
+
+void ensureArrayGetHelper(CSharpEmitContext &ctx)
+{
+	ctx.requireUsing(QStringLiteral("System.Collections.Generic"));
+	ctx.requireHelperMethod(QStringLiteral("_lgArrayGet"), {
+		QStringLiteral("private static T _LgArrayGet<T>(List<T> list, int index)"),
+		QStringLiteral("{"),
+		QStringLiteral("\treturn (list != null && index >= 0 && index < list.Count) ? list[index] : default;"),
+		QStringLiteral("}")
+	});
+}
+
+void ensureArraySetHelper(CSharpEmitContext &ctx)
+{
+	ctx.requireUsing(QStringLiteral("System.Collections.Generic"));
+	ctx.requireHelperMethod(QStringLiteral("_lgArraySet"), {
+		QStringLiteral("private static void _LgArraySet<T>(List<T> list, int index, T item)"),
+		QStringLiteral("{"),
+		QStringLiteral("\tif (list != null && index >= 0 && index < list.Count)"),
+		QStringLiteral("\t\tlist[index] = item;"),
+		QStringLiteral("}")
+	});
+}
+
+void ensureArrayAddHelper(CSharpEmitContext &ctx)
+{
+	ctx.requireUsing(QStringLiteral("System.Collections.Generic"));
+	ctx.requireHelperMethod(QStringLiteral("_lgArrayAdd"), {
+		QStringLiteral("private static int _LgArrayAdd<T>(List<T> list, T item)"),
+		QStringLiteral("{"),
+		QStringLiteral("\tif (list == null)"),
+		QStringLiteral("\t\treturn -1;"),
+		QStringLiteral("\tlist.Add(item);"),
+		QStringLiteral("\treturn list.Count - 1;"),
+		QStringLiteral("}")
+	});
+}
+
+void ensureArrayRemoveAtHelper(CSharpEmitContext &ctx)
+{
+	ctx.requireUsing(QStringLiteral("System.Collections.Generic"));
+	ctx.requireHelperMethod(QStringLiteral("_lgArrayRemoveAt"), {
+		QStringLiteral("private static void _LgArrayRemoveAt<T>(List<T> list, int index)"),
+		QStringLiteral("{"),
+		QStringLiteral("\tif (list != null && index >= 0 && index < list.Count)"),
+		QStringLiteral("\t\tlist.RemoveAt(index);"),
+		QStringLiteral("}")
+	});
+}
+
 bool emitEventBindNode(
 	CSharpEmitContext &ctx,
 	const Core::NodeInstance &node,
@@ -1079,11 +1185,7 @@ bool emitEventBindNode(
 	const bool hasTarget = (targetPin != nullptr);
 	QString targetCsType = QStringLiteral("Component");
 	if (targetPin)
-	{
-		const Core::TypeDescriptor *ttd = ctx.types().findType(targetPin->typeId);
-		if (ttd && !ttd->csharpType.isEmpty())
-			targetCsType = ttd->csharpType;
-	}
+		targetCsType = ctx.types().csharpTypeFor(targetPin->typeId);
 
 	struct EvParam
 	{
@@ -1097,10 +1199,11 @@ bool emitEventBindNode(
 	{
 		if (p.direction == Core::PinDirection::Out && p.kind == Core::PinKind::Data)
 		{
-			const Core::TypeDescriptor *ptd = ctx.types().findType(p.typeId);
+			if (Core::isArrayTypeId(p.typeId))
+				ctx.requireUsing(QStringLiteral("System.Collections.Generic"));
 			evParams.push_back({
 				p.id,
-				(ptd && !ptd->csharpType.isEmpty()) ? ptd->csharpType : QStringLiteral("object"),
+				ctx.types().csharpTypeFor(p.typeId),
 				QStringLiteral("_ev_%1_%2").arg(node.id).arg(pIdx++)
 			});
 		}
@@ -1519,7 +1622,9 @@ void registerDefaultCSharpEmitters(CSharpNodeEmitterRegistry &registry)
 			ctx.addLine(QStringLiteral("int %1 = %2;").arg(lastVar, lastExpr));
 			ctx.openBlock(QStringLiteral("for (int %1 = %2; %1 <= %3; %1++)").arg(loopVar, firstExpr, lastVar));
 			ctx.setScopedOutput(node.id, QStringLiteral("index"), loopVar);
+			ctx.enterLoopScope(node.id);
 			ctx.emitFromExecPin(node.id, QStringLiteral("body"), stopAtNodeId);
+			ctx.leaveLoopScope(node.id);
 			ctx.closeBlock();
 
 			outContinue = false;
@@ -1533,7 +1638,9 @@ void registerDefaultCSharpEmitters(CSharpNodeEmitterRegistry &registry)
 		[](CSharpEmitContext &ctx, const Core::NodeInstance &node, const Core::NodeDescriptor &, const QString &, quint64 stopAtNodeId, bool &outContinue) {
 			const QString condExpr = ctx.resolveInput(node.id, QStringLiteral("condition"));
 			ctx.openBlock(QStringLiteral("while (%1)").arg(condExpr));
+			ctx.enterLoopScope(node.id);
 			ctx.emitFromExecPin(node.id, QStringLiteral("body"), stopAtNodeId);
+			ctx.leaveLoopScope(node.id);
 			ctx.closeBlock();
 
 			outContinue = false;
@@ -1589,6 +1696,256 @@ void registerDefaultCSharpEmitters(CSharpNodeEmitterRegistry &registry)
 		[](CSharpEmitContext &ctx, const Core::NodeInstance &, const Core::NodeDescriptor &, const QString &, quint64, bool &outContinue) {
 			ctx.addLine(QStringLiteral("return;"));
 			outContinue = false;
+			return true;
+		});
+
+	// Is Valid (exec branch & pure bool)
+	registry.registerExecEmitter(
+		QStringLiteral("core.flow.is_valid"),
+		[](CSharpEmitContext &ctx, const Core::NodeInstance &node, const Core::NodeDescriptor &, const QString &, quint64 stopAtNodeId, bool &outContinue) {
+			ensureIsValidHelper(ctx);
+			const QString objExpr = ctx.resolveInput(node.id, QStringLiteral("object"));
+			const auto [validId, validPin] = ctx.nextExecTarget(node.id, QStringLiteral("valid"));
+			const auto [notValidId, notValidPin] = ctx.nextExecTarget(node.id, QStringLiteral("not_valid"));
+			emitConditionalFork(
+				ctx,
+				QStringLiteral("_IsValidObject(%1)").arg(objExpr),
+				validId,
+				validPin,
+				notValidId,
+				notValidPin,
+				stopAtNodeId);
+			outContinue = false;
+			return true;
+		});
+
+	registry.registerPureEmitter(
+		QStringLiteral("core.logic.is_valid"),
+		[](CSharpEmitContext &ctx, const Core::NodeInstance &node, const Core::NodeDescriptor &, const QString &) -> QString {
+			ensureIsValidHelper(ctx);
+			const QString objExpr = ctx.resolveInput(node.id, QStringLiteral("object"));
+			return QStringLiteral("_IsValidObject(%1)").arg(objExpr);
+		});
+
+	// Cast To (Node subclass or Component on Node/object)
+	registry.registerExecEmitter(
+		QStringLiteral("core.flow.cast"),
+		[](CSharpEmitContext &ctx, const Core::NodeInstance &node, const Core::NodeDescriptor &, const QString &, quint64 stopAtNodeId, bool &outContinue) {
+			const QString targetTypeId = node.properties.value(QStringLiteral("targetTypeId")).toString().trimmed();
+			const Core::TypeDescriptor *td = ctx.types().findType(targetTypeId);
+			if (!td || !ctx.types().isReferenceType(targetTypeId) || td->csharpType.isEmpty())
+			{
+				ctx.addDiagnostic(
+					DiagnosticSeverity::Error,
+					node.id,
+					QStringLiteral("Cast To has invalid or non-reference target type '%1'").arg(targetTypeId));
+				outContinue = false;
+				return false;
+			}
+
+			const QString csType = td->csharpType;
+			const QString objExpr = ctx.resolveInput(node.id, QStringLiteral("object"));
+			const QString castVar = QStringLiteral("_cast_%1").arg(node.id);
+
+			QString cond;
+			if (ctx.types().isSubtypeOf(targetTypeId, QStringLiteral("unigine.component")))
+			{
+				const QString srcVar = QStringLiteral("_castSrc_%1").arg(node.id);
+				const QString nodeVar = QStringLiteral("_castNode_%1").arg(node.id);
+				ctx.addLine(QStringLiteral("object %1 = %2;").arg(srcVar, objExpr));
+				ctx.addLine(QStringLiteral("%1 %2 = %3 as %1 ?? (%3 is Node %4 && !%4.IsDeleted ? ComponentSystem.GetComponent<%1>(%4) : null);")
+					.arg(csType, castVar, srcVar, nodeVar));
+				cond = QStringLiteral("%1 != null").arg(castVar);
+			}
+			else
+			{
+				ctx.addLine(QStringLiteral("%1 %2 = (%3) as %1;").arg(csType, castVar, objExpr));
+				if (ctx.types().isSubtypeOf(targetTypeId, QStringLiteral("unigine.node")))
+					cond = QStringLiteral("%1 != null && !%1.IsDeleted").arg(castVar);
+				else
+					cond = QStringLiteral("%1 != null").arg(castVar);
+			}
+
+			ctx.setScopedOutput(node.id, QStringLiteral("result"), castVar);
+			const auto [successId, successPin] = ctx.nextExecTarget(node.id, QStringLiteral("success"));
+			const auto [failedId, failedPin] = ctx.nextExecTarget(node.id, QStringLiteral("failed"));
+			emitConditionalFork(ctx, cond, successId, successPin, failedId, failedPin, stopAtNodeId);
+			outContinue = false;
+			return true;
+		});
+
+	// Generic Arrays (List<T>) & For Each Loop
+	registry.registerPureEmitter(
+		QStringLiteral("core.array.make"),
+		[](CSharpEmitContext &ctx, const Core::NodeInstance &node, const Core::NodeDescriptor &, const QString &) -> QString {
+			ctx.requireUsing(QStringLiteral("System.Collections.Generic"));
+			const QString elemTypeId = node.properties.value(QStringLiteral("elementTypeId")).toString().trimmed();
+			if (elemTypeId.isEmpty() || ctx.types().isWildcardType(elemTypeId) || !ctx.types().isValidType(elemTypeId) || Core::isArrayTypeId(elemTypeId))
+			{
+				ctx.addDiagnostic(
+					DiagnosticSeverity::Error,
+					node.id,
+					QStringLiteral("Make Array requires a concrete Element Type"));
+				return QStringLiteral("null");
+			}
+			const QString elemCs = ctx.types().csharpTypeFor(elemTypeId);
+			const int itemCount = std::clamp(node.properties.value(QStringLiteral("itemCount")).toInt(2), 0, 32);
+			if (itemCount == 0)
+				return QStringLiteral("new List<%1>()").arg(elemCs);
+			QStringList items;
+			items.reserve(itemCount);
+			for (int i = 0; i < itemCount; ++i)
+				items << ctx.resolveInput(node.id, QStringLiteral("elem_%1").arg(i));
+			return QStringLiteral("new List<%1> { %2 }").arg(elemCs, items.join(QStringLiteral(", ")));
+		});
+
+	registry.registerExecEmitter(
+		QStringLiteral("core.array.for_each"),
+		[](CSharpEmitContext &ctx, const Core::NodeInstance &node, const Core::NodeDescriptor &, const QString &enteredPinId, quint64 stopAtNodeId, bool &outContinue) {
+			ctx.requireUsing(QStringLiteral("System.Collections.Generic"));
+			if (enteredPinId == QStringLiteral("break"))
+			{
+				if (ctx.isInnermostLoop(node.id))
+				{
+					ctx.addLine(QStringLiteral("break;"));
+					outContinue = false;
+					return true;
+				}
+				ctx.addDiagnostic(
+					DiagnosticSeverity::Error,
+					node.id,
+					QStringLiteral("For Each Break must be called directly inside its own Loop Body (not from callbacks or outer loops)"));
+				outContinue = false;
+				return false;
+			}
+
+			const QString arrExpr = ctx.resolveInput(node.id, QStringLiteral("array"));
+			const QString arrVar = QStringLiteral("_arr_%1").arg(node.id);
+			const QString idxVar = QStringLiteral("_idx_%1").arg(node.id);
+			const QString elemVar = QStringLiteral("_elem_%1").arg(node.id);
+
+			ctx.addLine(QStringLiteral("var %1 = %2;").arg(arrVar, arrExpr));
+			ctx.openBlock(QStringLiteral("if (%1 != null)").arg(arrVar));
+			ctx.openBlock(QStringLiteral("for (int %1 = 0; %1 < %2.Count; %1++)").arg(idxVar, arrVar));
+			ctx.addLine(QStringLiteral("var %1 = %2[%3];").arg(elemVar, arrVar, idxVar));
+			ctx.setScopedOutput(node.id, QStringLiteral("index"), idxVar);
+			ctx.setScopedOutput(node.id, QStringLiteral("element"), elemVar);
+			ctx.enterLoopScope(node.id);
+			ctx.emitFromExecPin(node.id, QStringLiteral("body"), stopAtNodeId);
+			ctx.leaveLoopScope(node.id);
+			ctx.closeBlock();
+			ctx.closeBlock();
+
+			outContinue = false;
+			ctx.emitFromExecPin(node.id, QStringLiteral("completed"), stopAtNodeId);
+			return true;
+		});
+
+	registry.registerPureEmitter(
+		QStringLiteral("core.array.length"),
+		[](CSharpEmitContext &ctx, const Core::NodeInstance &node, const Core::NodeDescriptor &, const QString &) -> QString {
+			ctx.requireUsing(QStringLiteral("System.Collections.Generic"));
+			const QString arrExpr = ctx.resolveInput(node.id, QStringLiteral("array"));
+			return QStringLiteral("((%1)?.Count ?? 0)").arg(arrExpr);
+		});
+
+	registry.registerPureEmitter(
+		QStringLiteral("core.array.get"),
+		[](CSharpEmitContext &ctx, const Core::NodeInstance &node, const Core::NodeDescriptor &, const QString &) -> QString {
+			ensureArrayGetHelper(ctx);
+			const QString arrExpr = ctx.resolveInput(node.id, QStringLiteral("array"));
+			const QString idxExpr = ctx.resolveInput(node.id, QStringLiteral("index"));
+			return QStringLiteral("_LgArrayGet(%1, %2)").arg(arrExpr, idxExpr);
+		});
+
+	registry.registerExecEmitter(
+		QStringLiteral("core.array.set"),
+		[](CSharpEmitContext &ctx, const Core::NodeInstance &node, const Core::NodeDescriptor &, const QString &, quint64, bool &outContinue) {
+			ensureArraySetHelper(ctx);
+			const QString arrExpr = ctx.resolveInput(node.id, QStringLiteral("array"));
+			const QString idxExpr = ctx.resolveInput(node.id, QStringLiteral("index"));
+			const QString itemExpr = ctx.resolveInput(node.id, QStringLiteral("item"));
+			ctx.addLine(QStringLiteral("_LgArraySet(%1, %2, %3);").arg(arrExpr, idxExpr, itemExpr));
+			outContinue = true;
+			return true;
+		});
+
+	registry.registerExecEmitter(
+		QStringLiteral("core.array.add"),
+		[](CSharpEmitContext &ctx, const Core::NodeInstance &node, const Core::NodeDescriptor &, const QString &, quint64, bool &outContinue) {
+			ensureArrayAddHelper(ctx);
+			const QString arrExpr = ctx.resolveInput(node.id, QStringLiteral("array"));
+			const QString itemExpr = ctx.resolveInput(node.id, QStringLiteral("item"));
+			if (ctx.graph().outgoingWires(node.id, QStringLiteral("index")).empty())
+			{
+				ctx.addLine(QStringLiteral("_LgArrayAdd(%1, %2);").arg(arrExpr, itemExpr));
+			}
+			else
+			{
+				const QString idxVar = makeLocalPinVarName(node.id, QStringLiteral("index"));
+				ctx.addLine(QStringLiteral("int %1 = _LgArrayAdd(%2, %3);").arg(idxVar, arrExpr, itemExpr));
+				ctx.setScopedOutput(node.id, QStringLiteral("index"), idxVar);
+			}
+			outContinue = true;
+			return true;
+		});
+
+	registry.registerExecEmitter(
+		QStringLiteral("core.array.remove_at"),
+		[](CSharpEmitContext &ctx, const Core::NodeInstance &node, const Core::NodeDescriptor &, const QString &, quint64, bool &outContinue) {
+			ensureArrayRemoveAtHelper(ctx);
+			const QString arrExpr = ctx.resolveInput(node.id, QStringLiteral("array"));
+			const QString idxExpr = ctx.resolveInput(node.id, QStringLiteral("index"));
+			ctx.addLine(QStringLiteral("_LgArrayRemoveAt(%1, %2);").arg(arrExpr, idxExpr));
+			outContinue = true;
+			return true;
+		});
+
+	registry.registerExecEmitter(
+		QStringLiteral("core.array.remove_item"),
+		[](CSharpEmitContext &ctx, const Core::NodeInstance &node, const Core::NodeDescriptor &, const QString &, quint64, bool &outContinue) {
+			ctx.requireUsing(QStringLiteral("System.Collections.Generic"));
+			const QString arrExpr = ctx.resolveInput(node.id, QStringLiteral("array"));
+			const QString itemExpr = ctx.resolveInput(node.id, QStringLiteral("item"));
+			if (ctx.graph().outgoingWires(node.id, QStringLiteral("removed")).empty())
+			{
+				ctx.addLine(QStringLiteral("(%1)?.Remove(%2);").arg(arrExpr, itemExpr));
+			}
+			else
+			{
+				const QString remVar = makeLocalPinVarName(node.id, QStringLiteral("removed"));
+				ctx.addLine(QStringLiteral("bool %1 = ((%2)?.Remove(%3) ?? false);").arg(remVar, arrExpr, itemExpr));
+				ctx.setScopedOutput(node.id, QStringLiteral("removed"), remVar);
+			}
+			outContinue = true;
+			return true;
+		});
+
+	registry.registerPureEmitter(
+		QStringLiteral("core.array.contains"),
+		[](CSharpEmitContext &ctx, const Core::NodeInstance &node, const Core::NodeDescriptor &, const QString &) -> QString {
+			ctx.requireUsing(QStringLiteral("System.Collections.Generic"));
+			const QString arrExpr = ctx.resolveInput(node.id, QStringLiteral("array"));
+			const QString itemExpr = ctx.resolveInput(node.id, QStringLiteral("item"));
+			return QStringLiteral("((%1)?.Contains(%2) ?? false)").arg(arrExpr, itemExpr);
+		});
+
+	registry.registerPureEmitter(
+		QStringLiteral("core.array.find"),
+		[](CSharpEmitContext &ctx, const Core::NodeInstance &node, const Core::NodeDescriptor &, const QString &) -> QString {
+			ctx.requireUsing(QStringLiteral("System.Collections.Generic"));
+			const QString arrExpr = ctx.resolveInput(node.id, QStringLiteral("array"));
+			const QString itemExpr = ctx.resolveInput(node.id, QStringLiteral("item"));
+			return QStringLiteral("((%1)?.IndexOf(%2) ?? -1)").arg(arrExpr, itemExpr);
+		});
+
+	registry.registerExecEmitter(
+		QStringLiteral("core.array.clear"),
+		[](CSharpEmitContext &ctx, const Core::NodeInstance &node, const Core::NodeDescriptor &, const QString &, quint64, bool &outContinue) {
+			ctx.requireUsing(QStringLiteral("System.Collections.Generic"));
+			const QString arrExpr = ctx.resolveInput(node.id, QStringLiteral("array"));
+			ctx.addLine(QStringLiteral("(%1)?.Clear();").arg(arrExpr));
+			outContinue = true;
 			return true;
 		});
 
@@ -1732,8 +2089,7 @@ void registerDefaultCSharpEmitters(CSharpNodeEmitterRegistry &registry)
 				}
 				else
 				{
-					const Core::TypeDescriptor *td = ctx.types().findType(outP.typeId);
-					const QString csType = td ? td->csharpType : QStringLiteral("var");
+					const QString csType = ctx.types().csharpTypeFor(outP.typeId);
 					const QString varName = makeLocalPinVarName(node.id, outP.id);
 					ctx.addLine(QStringLiteral("%1 %2 = %3;").arg(csType, varName, callExpr));
 					ctx.setScopedOutput(node.id, outP.id, varName);
@@ -1743,8 +2099,7 @@ void registerDefaultCSharpEmitters(CSharpNodeEmitterRegistry &registry)
 			{
 				for (const Core::FunctionParam &outP : target->outputs)
 				{
-					const Core::TypeDescriptor *td = ctx.types().findType(outP.typeId);
-					const QString csType = td ? td->csharpType : QStringLiteral("object");
+					const QString csType = ctx.types().csharpTypeFor(outP.typeId);
 					const QString varName = makeLocalPinVarName(node.id, outP.id);
 					args << QStringLiteral("out %1 %2").arg(csType, varName);
 					ctx.setScopedOutput(node.id, outP.id, varName);
@@ -1814,6 +2169,17 @@ CompileResult CSharpComponentBackend::compile(
 		});
 	}
 
+	QStringList extraUsings;
+	QSet<QString> seenUsings = {QStringLiteral("System"), QStringLiteral("Unigine")};
+	auto ensureCollectionsUsing = [&]() {
+		const QString ns = QStringLiteral("System.Collections.Generic");
+		if (!seenUsings.contains(ns))
+		{
+			seenUsings.insert(ns);
+			extraUsings << ns;
+		}
+	};
+
 	QSet<QString> seenVarNames;
 	for (const Core::VariableDecl &v : doc.variables)
 	{
@@ -1837,7 +2203,9 @@ CompileResult CSharpComponentBackend::compile(
 		}
 		seenVarNames.insert(v.name);
 
-		if (!types.findType(v.typeId))
+		if (Core::isArrayTypeId(v.typeId))
+			ensureCollectionsUsing();
+		if (!types.isValidType(v.typeId))
 		{
 			res.diagnostics.push_back(CompileDiagnostic{
 				DiagnosticSeverity::Error,
@@ -1848,8 +2216,6 @@ CompileResult CSharpComponentBackend::compile(
 		}
 	}
 
-	QStringList extraUsings;
-	QSet<QString> seenUsings = {QStringLiteral("System"), QStringLiteral("Unigine")};
 	QSet<QString> seenMethodNames;
 	QSet<QString> seenDispatcherNames;
 
@@ -1897,7 +2263,7 @@ CompileResult CSharpComponentBackend::compile(
 				});
 			}
 			seenParamNames.insert(p.name);
-			if (!types.findType(p.typeId))
+			if (!types.isValidType(p.typeId))
 			{
 				res.diagnostics.push_back(CompileDiagnostic{
 					DiagnosticSeverity::Error,
@@ -1905,6 +2271,10 @@ CompileResult CSharpComponentBackend::compile(
 					{},
 					QStringLiteral("Event dispatcher '%1' parameter '%2' uses unknown type '%3'").arg(d.name, p.name, p.typeId)
 				});
+			}
+			else if (Core::isArrayTypeId(p.typeId))
+			{
+				ensureCollectionsUsing();
 			}
 		}
 	}
@@ -1962,7 +2332,7 @@ CompileResult CSharpComponentBackend::compile(
 						});
 					}
 					seenParamNames.insert(p.name);
-					if (!types.findType(p.typeId))
+					if (!types.isValidType(p.typeId))
 					{
 						res.diagnostics.push_back(CompileDiagnostic{
 							DiagnosticSeverity::Error,
@@ -1972,6 +2342,10 @@ CompileResult CSharpComponentBackend::compile(
 								.arg(graph.name, p.name, p.typeId),
 							graph.id
 						});
+					}
+					else if (Core::isArrayTypeId(p.typeId))
+					{
+						ensureCollectionsUsing();
 					}
 				}
 			};
@@ -2080,6 +2454,49 @@ CompileResult CSharpComponentBackend::compile(
 						node.id,
 						{},
 						QStringLiteral("Switch on Enum has unknown or invalid enum type '%1'").arg(enumTypeId),
+						graph.id
+					});
+				}
+			}
+			else if (node.descriptorId == QStringLiteral("core.flow.cast"))
+			{
+				const QString targetTypeId = node.properties.value(QStringLiteral("targetTypeId")).toString().trimmed();
+				const Core::TypeDescriptor *td = types.findType(targetTypeId);
+				if (!td || !types.isReferenceType(targetTypeId) || td->csharpType.isEmpty())
+				{
+					res.diagnostics.push_back(CompileDiagnostic{
+						DiagnosticSeverity::Error,
+						node.id,
+						{},
+						QStringLiteral("Cast To has invalid or non-reference target type '%1'").arg(targetTypeId),
+						graph.id
+					});
+				}
+			}
+			else if (Core::isGenericArrayNodeId(node.descriptorId))
+			{
+				ensureCollectionsUsing();
+				if (node.descriptorId == QStringLiteral("core.array.make"))
+				{
+					const QString elemTypeId = node.properties.value(QStringLiteral("elementTypeId")).toString().trimmed();
+					if (elemTypeId.isEmpty() || types.isWildcardType(elemTypeId) || !types.isValidType(elemTypeId) || Core::isArrayTypeId(elemTypeId))
+					{
+						res.diagnostics.push_back(CompileDiagnostic{
+							DiagnosticSeverity::Error,
+							node.id,
+							{},
+							QStringLiteral("Make Array requires a concrete Element Type"),
+							graph.id
+						});
+					}
+				}
+				else if (graph.incomingWires(node.id, QStringLiteral("array")).empty())
+				{
+					res.diagnostics.push_back(CompileDiagnostic{
+						DiagnosticSeverity::Error,
+						node.id,
+						QStringLiteral("array"),
+						QStringLiteral("%1 requires a connected Array input").arg(desc->title),
 						graph.id
 					});
 				}
@@ -2240,26 +2657,15 @@ CompileResult CSharpComponentBackend::compile(
 		const QString access = sanitizeAccessModifier(graph.accessModifier);
 		QString retType = QStringLiteral("void");
 		if (graph.outputs.size() == 1)
-		{
-			const Core::TypeDescriptor *td = types.findType(graph.outputs[0].typeId);
-			retType = td ? td->csharpType : QStringLiteral("object");
-		}
+			retType = types.csharpTypeFor(graph.outputs[0].typeId);
 
 		QStringList paramDecls;
 		for (const Core::FunctionParam &p : graph.inputs)
-		{
-			const Core::TypeDescriptor *td = types.findType(p.typeId);
-			const QString csType = td ? td->csharpType : QStringLiteral("object");
-			paramDecls << QStringLiteral("%1 %2").arg(csType, p.name);
-		}
+			paramDecls << QStringLiteral("%1 %2").arg(types.csharpTypeFor(p.typeId), p.name);
 		if (graph.outputs.size() >= 2)
 		{
 			for (const Core::FunctionParam &p : graph.outputs)
-			{
-				const Core::TypeDescriptor *td = types.findType(p.typeId);
-				const QString csType = td ? td->csharpType : QStringLiteral("object");
-				paramDecls << QStringLiteral("out %1 %2").arg(csType, p.name);
-			}
+				paramDecls << QStringLiteral("out %1 %2").arg(types.csharpTypeFor(p.typeId), p.name);
 		}
 
 		CompilerSession session(
@@ -2447,8 +2853,7 @@ CompileResult CSharpComponentBackend::compile(
 	bool hasClassMembers = false;
 	for (const Core::VariableDecl &v : doc.variables)
 	{
-		const Core::TypeDescriptor *td = types.findType(v.typeId);
-		const QString csType = td ? td->csharpType : QStringLiteral("object");
+		const QString csType = types.csharpTypeFor(v.typeId);
 		const QString literal = types.formatLiteralCSharp(v.typeId, v.defaultValue);
 
 		if (v.showInEditor)
@@ -2474,10 +2879,7 @@ CompileResult CSharpComponentBackend::compile(
 		{
 			QStringList typeArgs;
 			for (const Core::FunctionParam &p : d.params)
-			{
-				const Core::TypeDescriptor *td = types.findType(p.typeId);
-				typeArgs << (td ? td->csharpType : QStringLiteral("object"));
-			}
+				typeArgs << types.csharpTypeFor(p.typeId);
 			const QString delegateType = typeArgs.isEmpty()
 				? QStringLiteral("Action")
 				: QStringLiteral("Action<%1>").arg(typeArgs.join(QStringLiteral(", ")));

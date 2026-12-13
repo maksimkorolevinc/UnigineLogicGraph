@@ -593,8 +593,7 @@ void BlueprintGraphModel::addConnection(QtNodes::ConnectionId const connectionId
 		outNode && outNode->descriptorId == QStringLiteral("core.reroute.data"))
 	{
 		const QString curT = outNode->properties.value(QStringLiteral("typeId")).toString();
-		const Core::TypeDescriptor *inTd = m_types.findType(inPin->typeId);
-		if ((curT.isEmpty() || curT == QStringLiteral("core.wildcard")) && (!inTd || !inTd->isWildcard))
+		if ((curT.isEmpty() || m_types.isWildcardType(curT)) && !m_types.isWildcardType(inPin->typeId))
 		{
 			outNode->properties[QStringLiteral("typeId")] = inPin->typeId;
 			specializeOutReroute = true;
@@ -604,13 +603,46 @@ void BlueprintGraphModel::addConnection(QtNodes::ConnectionId const connectionId
 		inNode && inNode->descriptorId == QStringLiteral("core.reroute.data"))
 	{
 		const QString curT = inNode->properties.value(QStringLiteral("typeId")).toString();
-		const Core::TypeDescriptor *outTd = m_types.findType(outPin->typeId);
-		if ((curT.isEmpty() || curT == QStringLiteral("core.wildcard")) && (!outTd || !outTd->isWildcard))
+		if ((curT.isEmpty() || m_types.isWildcardType(curT)) && !m_types.isWildcardType(outPin->typeId))
 		{
 			inNode->properties[QStringLiteral("typeId")] = outPin->typeId;
 			specializeInReroute = true;
 		}
 	}
+
+	auto trySpecializeArrayNode = [&](QtNodes::NodeId targetNid, const Core::PinDescriptor &thisPin, const Core::PinDescriptor &peerPin) -> bool {
+		Core::NodeInstance *node = activeGraph().findNode(toCoreId(targetNid));
+		if (!node || !Core::isGenericArrayNodeId(node->descriptorId))
+			return false;
+		const QString curElem = node->properties.value(QStringLiteral("elementTypeId")).toString().trimmed();
+		if (!curElem.isEmpty() && !m_types.isWildcardType(curElem))
+			return false;
+
+		QString candidateElem;
+		if (thisPin.id == QStringLiteral("array") && Core::isArrayTypeId(peerPin.typeId))
+		{
+			const QString inner = Core::arrayElementTypeId(peerPin.typeId);
+			if (!m_types.isWildcardType(inner))
+				candidateElem = inner;
+		}
+		else if ((thisPin.id == QStringLiteral("item") ||
+				  thisPin.id == QStringLiteral("element") ||
+				  thisPin.id.startsWith(QStringLiteral("elem_"))) &&
+				 !Core::isArrayTypeId(peerPin.typeId) &&
+				 !m_types.isWildcardType(peerPin.typeId) &&
+				 peerPin.typeId != QStringLiteral("core.exec"))
+		{
+			candidateElem = peerPin.typeId;
+		}
+
+		if (candidateElem.isEmpty())
+			return false;
+		node->properties[QStringLiteral("elementTypeId")] = candidateElem;
+		return true;
+	};
+	const bool specializedOutArray = trySpecializeArrayNode(connectionId.outNodeId, *outPin, *inPin);
+	const bool specializedInArray = trySpecializeArrayNode(connectionId.inNodeId, *inPin, *outPin);
+	Q_UNUSED(specializedInArray);
 
 	bool rebuiltSwitchPorts = false;
 	if (Core::NodeInstance *inNode = activeGraph().findNode(toCoreId(connectionId.inNodeId));
@@ -631,7 +663,7 @@ void BlueprintGraphModel::addConnection(QtNodes::ConnectionId const connectionId
 	}
 
 	Q_EMIT connectionCreated(connectionId);
-	if (specializeOutReroute)
+	if (specializeOutReroute || specializedOutArray)
 		Q_EMIT nodeUpdated(connectionId.outNodeId);
 	Q_EMIT nodeUpdated(connectionId.inNodeId);
 	if (rebuiltSwitchPorts)
@@ -749,6 +781,24 @@ QString BlueprintGraphModel::nodeCaption(QtNodes::NodeId nodeId) const
 		if (const Core::TypeDescriptor *td = m_types.findType(enumTypeId))
 			return QStringLiteral("Switch on %1").arg(td->displayName);
 		return QStringLiteral("Switch on Enum");
+	}
+
+	if (node->descriptorId == QStringLiteral("core.flow.cast"))
+	{
+		const QString targetTypeId = node->properties.value(QStringLiteral("targetTypeId")).toString().trimmed();
+		if (const Core::TypeDescriptor *td = m_types.findType(targetTypeId))
+			return QStringLiteral("Cast To %1").arg(td->displayName);
+		return QStringLiteral("Cast To <Select Type>");
+	}
+
+	if (node->descriptorId == QStringLiteral("core.array.make"))
+	{
+		const QString elemTypeId = node->properties.value(QStringLiteral("elementTypeId")).toString().trimmed();
+		if (!elemTypeId.isEmpty() && !m_types.isWildcardType(elemTypeId))
+		{
+			if (const Core::TypeDescriptor *td = m_types.findType(elemTypeId))
+				return QStringLiteral("Make %1 Array").arg(td->displayName);
+		}
 	}
 
 	if (node->descriptorId == QStringLiteral("core.logic.compare_float"))
@@ -883,6 +933,8 @@ QString BlueprintGraphModel::pinDefaultDisplayText(QtNodes::NodeId nodeId, const
 {
 	if (pin.direction != Core::PinDirection::In || pin.kind != Core::PinKind::Data)
 		return {};
+	if (Core::isArrayTypeId(pin.typeId))
+		return {};
 
 	const Core::NodeInstance *node = activeGraph().findNode(toCoreId(nodeId));
 	if (!node)
@@ -911,9 +963,7 @@ QVariant BlueprintGraphModel::portData(
 		return {};
 	case QtNodes::PortRole::DataType:
 	{
-		const Core::TypeDescriptor *td = m_types.findType(pinOpt->typeId);
-		const QString typeName = td ? td->displayName : pinOpt->typeId;
-		return QVariant::fromValue(QtNodes::NodeDataType{pinOpt->typeId, typeName});
+		return QVariant::fromValue(QtNodes::NodeDataType{pinOpt->typeId, m_types.displayNameForType(pinOpt->typeId)});
 	}
 	case QtNodes::PortRole::ConnectionPolicyRole:
 		return QVariant::fromValue(pinOpt->allowMultipleConnections
@@ -928,6 +978,14 @@ QVariant BlueprintGraphModel::portData(
 		if (pinOpt->kind == Core::PinKind::Exec && pinOpt->displayName == QStringLiteral("Exec"))
 			return QString();
 		QString cap = pinOpt->displayName;
+		if (portType == QtNodes::PortType::Out && pinOpt->id == QStringLiteral("result"))
+		{
+			if (const Core::NodeInstance *ni = activeGraph().findNode(toCoreId(nodeId));
+				ni && ni->descriptorId == QStringLiteral("core.flow.cast"))
+			{
+				cap = QStringLiteral("As %1").arg(m_types.displayNameForType(pinOpt->typeId));
+			}
+		}
 		if (portType == QtNodes::PortType::In &&
 			pinOpt->kind == Core::PinKind::Data &&
 			connections(nodeId, portType, index).empty())
@@ -981,9 +1039,37 @@ bool BlueprintGraphModel::deleteConnection(QtNodes::ConnectionId const connectio
 			Q_EMIT nodeUpdated(nid);
 		}
 	};
+	auto maybeResetArrayNode = [&](QtNodes::NodeId nid) {
+		Core::NodeInstance *node = activeGraph().findNode(toCoreId(nid));
+		if (!node || !Core::isGenericArrayNodeId(node->descriptorId) ||
+			node->descriptorId == QStringLiteral("core.array.make"))
+		{
+			return;
+		}
+		if (node->properties.value(QStringLiteral("elementTypeId")).toString().trimmed().isEmpty())
+			return;
+		const quint64 cid = toCoreId(nid);
+		const bool hasTypedWire = std::any_of(activeGraph().wires.begin(), activeGraph().wires.end(), [&](const Core::Wire &w) {
+			auto isTypedPin = [](const QString &pinId) {
+				return pinId == QStringLiteral("array") ||
+					pinId == QStringLiteral("item") ||
+					pinId == QStringLiteral("element") ||
+					pinId.startsWith(QStringLiteral("elem_"));
+			};
+			return (w.fromNodeId == cid && isTypedPin(w.fromPinId)) ||
+				(w.toNodeId == cid && isTypedPin(w.toPinId));
+		});
+		if (!hasTypedWire)
+		{
+			node->properties[QStringLiteral("elementTypeId")] = QString();
+			Q_EMIT nodeUpdated(nid);
+		}
+	};
 	maybeResetReroute(connectionId.outNodeId);
+	maybeResetArrayNode(connectionId.outNodeId);
 	Q_EMIT nodeUpdated(connectionId.inNodeId);
 	maybeResetReroute(connectionId.inNodeId);
+	maybeResetArrayNode(connectionId.inNodeId);
 	return true;
 }
 

@@ -54,6 +54,7 @@ bool isTopLevelExpandedByDefault(const QString &catPath)
 {
 	return catPath == QStringLiteral("Events") ||
 		catPath == QStringLiteral("Flow Control") ||
+		catPath == QStringLiteral("Arrays") ||
 		catPath == QStringLiteral("Time") ||
 		catPath == QStringLiteral("Variables") ||
 		catPath == QStringLiteral("Functions") ||
@@ -244,8 +245,7 @@ QMenu *BlueprintGraphicsScene::buildActionMenu(
 	{
 		if (auto pin = m_bpModel.pinDescriptor(srcNodeId, srcPortType, srcPortIndex))
 		{
-			const Core::TypeDescriptor *td = m_bpModel.types().findType(pin->typeId);
-			const QString typeLabel = td ? td->displayName : pin->typeId;
+			const QString typeLabel = m_bpModel.types().displayNameForType(pin->typeId);
 			if (srcPortType == QtNodes::PortType::Out)
 			{
 				fromOutType = pin->typeId;
@@ -685,6 +685,27 @@ void BlueprintGraphicsScene::spawnAndMaybeConnect(
 			for (int i = 0; i < td->enumValues.size() && i < 8; ++i)
 				seedCases.append(td->enumValues[i]);
 			customProps[QStringLiteral("cases")] = seedCases;
+		}
+	}
+
+	if (Core::isGenericArrayNodeId(descriptorId) &&
+		srcNodeId != QtNodes::InvalidNodeId &&
+		srcPortType != QtNodes::PortType::None)
+	{
+		if (const auto peerPin = m_bpModel.pinDescriptor(srcNodeId, srcPortType, srcPortIndex))
+		{
+			const Core::TypeId peerType = peerPin->typeId;
+			if (Core::isArrayTypeId(peerType) && !m_bpModel.types().isWildcardType(Core::arrayElementTypeId(peerType)))
+			{
+				customProps[QStringLiteral("elementTypeId")] = Core::arrayElementTypeId(peerType);
+			}
+			else if (descriptorId == QStringLiteral("core.array.make") &&
+					 !Core::isArrayTypeId(peerType) &&
+					 !m_bpModel.types().isWildcardType(peerType) &&
+					 peerType != QStringLiteral("core.exec"))
+			{
+				customProps[QStringLiteral("elementTypeId")] = peerType;
+			}
 		}
 	}
 

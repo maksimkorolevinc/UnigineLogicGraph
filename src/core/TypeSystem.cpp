@@ -150,6 +150,69 @@ std::vector<const TypeDescriptor *> TypeRegistry::allTypes() const
 	return result;
 }
 
+bool TypeRegistry::isValidType(const TypeId &id) const
+{
+	if (isArrayTypeId(id))
+	{
+		const TypeId elem = arrayElementTypeId(id);
+		if (isArrayTypeId(elem))
+			return false;
+		const TypeDescriptor *td = findType(elem);
+		return td != nullptr && !td->isExec;
+	}
+	return findType(id) != nullptr;
+}
+
+bool TypeRegistry::isWildcardType(const TypeId &id) const
+{
+	if (id == QStringLiteral("core.any") || id == QStringLiteral("core.wildcard"))
+		return true;
+	if (isArrayTypeId(id))
+		return isWildcardType(arrayElementTypeId(id));
+	const TypeDescriptor *td = findType(id);
+	return td != nullptr && td->isWildcard;
+}
+
+bool TypeRegistry::isReferenceType(const TypeId &id) const
+{
+	if (isArrayTypeId(id))
+		return false;
+	const TypeDescriptor *td = findType(id);
+	return td != nullptr &&
+		!td->isExec &&
+		!td->isWildcard &&
+		td->defaultCSharpLiteral == QStringLiteral("null");
+}
+
+QString TypeRegistry::displayNameForType(const TypeId &id) const
+{
+	if (isArrayTypeId(id))
+	{
+		const TypeId elem = arrayElementTypeId(id);
+		if (isWildcardType(elem))
+			return QStringLiteral("Array");
+		return QStringLiteral("%1[]").arg(displayNameForType(elem));
+	}
+	const TypeDescriptor *td = findType(id);
+	return td ? td->displayName : id;
+}
+
+QString TypeRegistry::csharpTypeFor(const TypeId &id) const
+{
+	if (isArrayTypeId(id))
+		return QStringLiteral("List<%1>").arg(csharpTypeFor(arrayElementTypeId(id)));
+	const TypeDescriptor *td = findType(id);
+	return (td && !td->csharpType.isEmpty()) ? td->csharpType : QStringLiteral("object");
+}
+
+QString TypeRegistry::colorHexForType(const TypeId &id) const
+{
+	if (isArrayTypeId(id))
+		return colorHexForType(arrayElementTypeId(id));
+	const TypeDescriptor *td = findType(id);
+	return (td && !td->colorHex.isEmpty()) ? td->colorHex : QStringLiteral("#9AA4B4");
+}
+
 bool TypeRegistry::isSubtypeOf(const TypeId &derived, const TypeId &base) const
 {
 	if (derived.isEmpty() || base.isEmpty())
@@ -195,9 +258,32 @@ bool TypeRegistry::canConnect(const TypeId &outType, const TypeId &inType) const
 	if (outIsExec || inIsExec)
 		return outIsExec && inIsExec;
 
+	auto isScalarWildcard = [&](const TypeId &t, const TypeDescriptor *td) -> bool {
+		if (isArrayTypeId(t))
+			return false;
+		return t == QStringLiteral("core.any") ||
+			t == QStringLiteral("core.wildcard") ||
+			(td && td->isWildcard);
+	};
+
+	const bool outIsArr = isArrayTypeId(outType);
+	const bool inIsArr = isArrayTypeId(inType);
+	if (outIsArr && inIsArr)
+	{
+		const TypeId outElem = arrayElementTypeId(outType);
+		const TypeId inElem = arrayElementTypeId(inType);
+		// C# List<T> is invariant: require exact element match or array wildcard
+		return outElem == inElem || isWildcardType(outElem) || isWildcardType(inElem);
+	}
+	if (outIsArr != inIsArr)
+	{
+		return (!outIsArr && isScalarWildcard(outType, outDesc)) ||
+			(!inIsArr && isScalarWildcard(inType, inDesc));
+	}
+
 	if (outType == inType)
 		return true;
-	if ((outDesc && outDesc->isWildcard) || (inDesc && inDesc->isWildcard))
+	if (isScalarWildcard(outType, outDesc) || isScalarWildcard(inType, inDesc))
 		return true;
 	if (isSubtypeOf(outType, inType))
 		return true;
@@ -211,9 +297,9 @@ QString TypeRegistry::formatCoercionCSharp(const TypeId &fromType, const TypeId 
 {
 	if (fromType == toType || fromType.isEmpty() || toType.isEmpty())
 		return expr;
-
-	const TypeDescriptor *toDesc = findType(toType);
-	if (toDesc && toDesc->isWildcard)
+	if (isArrayTypeId(fromType) || isArrayTypeId(toType))
+		return expr;
+	if (isWildcardType(toType))
 		return expr;
 	if (isSubtypeOf(fromType, toType))
 		return expr;
@@ -229,6 +315,20 @@ QString TypeRegistry::formatCoercionCSharp(const TypeId &fromType, const TypeId 
 
 QString TypeRegistry::formatLiteralCSharp(const TypeId &typeId, const QJsonValue &value) const
 {
+	if (isArrayTypeId(typeId))
+	{
+		const TypeId elemId = arrayElementTypeId(typeId);
+		const QString elemCs = csharpTypeFor(elemId);
+		if (!value.isArray() || value.toArray().isEmpty())
+			return QStringLiteral("new List<%1>()").arg(elemCs);
+		QStringList items;
+		const QJsonArray arr = value.toArray();
+		items.reserve(arr.size());
+		for (const QJsonValue &ev : arr)
+			items << formatLiteralCSharp(elemId, ev);
+		return QStringLiteral("new List<%1> { %2 }").arg(elemCs, items.join(QStringLiteral(", ")));
+	}
+
 	const TypeDescriptor *desc = findType(typeId);
 	const QString fallback = (desc && !desc->defaultCSharpLiteral.isEmpty())
 		? desc->defaultCSharpLiteral

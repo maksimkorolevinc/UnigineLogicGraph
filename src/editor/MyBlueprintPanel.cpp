@@ -352,11 +352,9 @@ void MyBlueprintPanel::refresh()
 	{
 		for (const Core::VariableDecl &v : m_model->document().variables)
 		{
-			const Core::TypeDescriptor *td = m_model->types().findType(v.typeId);
-			const QString typeName = td ? td->displayName : v.typeId;
-			const QColor dotColor = (td && QColor(td->colorHex).isValid())
-				? QColor(td->colorHex)
-				: QColor(154, 164, 180);
+			const QString typeName = m_model->types().displayNameForType(v.typeId);
+			const QColor parsedDot(m_model->types().colorHexForType(v.typeId));
+			const QColor dotColor = parsedDot.isValid() ? parsedDot : QColor(154, 164, 180);
 
 			QString label = QStringLiteral("%1 : %2").arg(v.name, typeName);
 			if (v.showInEditor)

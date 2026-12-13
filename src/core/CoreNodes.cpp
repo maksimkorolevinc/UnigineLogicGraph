@@ -18,6 +18,7 @@ const QString kColorLogic = QStringLiteral("#4A4D8A");
 const QString kColorString = QStringLiteral("#754D74");
 const QString kColorUnigine = QStringLiteral("#8A6036");
 const QString kColorDebug = QStringLiteral("#2C626B");
+const QString kColorArray = QStringLiteral("#3C6382");
 
 NodeDescriptor makeEmitterNode(
 	QString id,
@@ -388,6 +389,41 @@ void registerFlowNodes(NodeCatalog &catalog)
 		{PinDescriptor::execIn()}));
 
 	catalog.registerNode(makeEmitterNode(
+		QStringLiteral("core.flow.is_valid"),
+		QStringLiteral("Is Valid"),
+		QStringLiteral("Flow Control"),
+		kColorFlow,
+		false,
+		false,
+		{
+			PinDescriptor::execIn(),
+			PinDescriptor::dataIn(QStringLiteral("object"), QStringLiteral("Input Object"), QStringLiteral("core.any")),
+			PinDescriptor::execOut(QStringLiteral("valid"), QStringLiteral("Is Valid")),
+			PinDescriptor::execOut(QStringLiteral("not_valid"), QStringLiteral("Is Not Valid"))
+		},
+		{},
+		QStringLiteral("Branches execution depending on whether a Node, Component, or object reference is non-null and not deleted.")));
+
+	QJsonObject castProps;
+	castProps[QStringLiteral("targetTypeId")] = QStringLiteral("unigine.object");
+	catalog.registerNode(makeEmitterNode(
+		QStringLiteral("core.flow.cast"),
+		QStringLiteral("Cast To"),
+		QStringLiteral("Flow Control"),
+		kColorFlow,
+		false,
+		false,
+		{
+			PinDescriptor::execIn(),
+			PinDescriptor::dataIn(QStringLiteral("object"), QStringLiteral("Object"), QStringLiteral("core.any")),
+			PinDescriptor::execOut(QStringLiteral("success"), QStringLiteral("Cast Success")),
+			PinDescriptor::execOut(QStringLiteral("failed"), QStringLiteral("Cast Failed")),
+			PinDescriptor::dataOut(QStringLiteral("result"), QStringLiteral("As Object"), QStringLiteral("unigine.object"))
+		},
+		castProps,
+		QStringLiteral("Safely casts a Node or object reference to the selected UNIGINE class or C# Component.")));
+
+	catalog.registerNode(makeEmitterNode(
 		QStringLiteral("core.reroute.exec"),
 		QStringLiteral("Reroute (Exec)"),
 		QStringLiteral("Flow Control"),
@@ -700,6 +736,20 @@ void registerLogicAndStringNodes(NodeCatalog &catalog)
 			PinDescriptor::dataOut(QStringLiteral("result"), QStringLiteral("Out"), tBool)
 		},
 		QStringLiteral("(!({a}))")));
+
+	catalog.registerNode(makeEmitterNode(
+		QStringLiteral("core.logic.is_valid"),
+		QStringLiteral("Is Valid?"),
+		QStringLiteral("Logic"),
+		kColorLogic,
+		true,
+		false,
+		{
+			PinDescriptor::dataIn(QStringLiteral("object"), QStringLiteral("Input Object"), QStringLiteral("core.any")),
+			PinDescriptor::dataOut(QStringLiteral("valid"), QStringLiteral("Is Valid"), tBool)
+		},
+		{},
+		QStringLiteral("Returns true if the object, Node, or Component reference is non-null and not deleted.")));
 
 	catalog.registerNode(makeExprNode(
 		QStringLiteral("core.logic.select_float"),
@@ -1088,6 +1138,194 @@ void registerTimeNodes(NodeCatalog &catalog)
 		QStringLiteral("Returns true if a named timer is currently running.")));
 }
 
+void registerArrayNodes(NodeCatalog &catalog)
+{
+	const QString tAny = QStringLiteral("core.any");
+	const QString tArrAny = QStringLiteral("array<core.any>");
+	const QString tInt = QStringLiteral("core.int");
+	const QString tBool = QStringLiteral("core.bool");
+
+	QJsonObject baseArrProps;
+	baseArrProps[QStringLiteral("elementTypeId")] = QString();
+
+	QJsonObject makeProps = baseArrProps;
+	makeProps[QStringLiteral("itemCount")] = 2;
+	catalog.registerNode(makeEmitterNode(
+		QStringLiteral("core.array.make"),
+		QStringLiteral("Make Array"),
+		QStringLiteral("Arrays"),
+		kColorArray,
+		true,
+		false,
+		{
+			PinDescriptor::dataIn(QStringLiteral("elem_0"), QStringLiteral("[0]"), tAny),
+			PinDescriptor::dataIn(QStringLiteral("elem_1"), QStringLiteral("[1]"), tAny),
+			PinDescriptor::dataOut(QStringLiteral("array"), QStringLiteral("Array"), tArrAny)
+		},
+		makeProps,
+		QStringLiteral("Creates a List<T> containing the connected input elements (element type & item count editable in Inspector).")));
+
+	catalog.registerNode(makeEmitterNode(
+		QStringLiteral("core.array.for_each"),
+		QStringLiteral("For Each Loop"),
+		QStringLiteral("Arrays"),
+		kColorFlow,
+		false,
+		false,
+		{
+			PinDescriptor::execIn(),
+			PinDescriptor::execIn(QStringLiteral("break"), QStringLiteral("Break")),
+			PinDescriptor::dataIn(QStringLiteral("array"), QStringLiteral("Array"), tArrAny),
+			PinDescriptor::execOut(QStringLiteral("body"), QStringLiteral("Loop Body")),
+			PinDescriptor::dataOut(QStringLiteral("element"), QStringLiteral("Array Element"), tAny),
+			PinDescriptor::dataOut(QStringLiteral("index"), QStringLiteral("Array Index"), tInt),
+			PinDescriptor::execOut(QStringLiteral("completed"), QStringLiteral("Completed"))
+		},
+		baseArrProps,
+		QStringLiteral("Iterates over every element in a List<T>. Trigger Break from inside Loop Body to exit early.")));
+
+	catalog.registerNode(makeEmitterNode(
+		QStringLiteral("core.array.length"),
+		QStringLiteral("Array Length"),
+		QStringLiteral("Arrays"),
+		kColorArray,
+		true,
+		false,
+		{
+			PinDescriptor::dataIn(QStringLiteral("array"), QStringLiteral("Array"), tArrAny),
+			PinDescriptor::dataOut(QStringLiteral("length"), QStringLiteral("Length"), tInt)
+		},
+		baseArrProps,
+		QStringLiteral("Returns the number of elements in the array (0 if null).")));
+
+	catalog.registerNode(makeEmitterNode(
+		QStringLiteral("core.array.get"),
+		QStringLiteral("Array Get"),
+		QStringLiteral("Arrays"),
+		kColorArray,
+		true,
+		false,
+		{
+			PinDescriptor::dataIn(QStringLiteral("array"), QStringLiteral("Array"), tArrAny),
+			PinDescriptor::dataIn(QStringLiteral("index"), QStringLiteral("Index"), tInt, 0),
+			PinDescriptor::dataOut(QStringLiteral("item"), QStringLiteral("Item"), tAny)
+		},
+		baseArrProps,
+		QStringLiteral("Safely reads the element at Index (returns default if null or out of range).")));
+
+	catalog.registerNode(makeEmitterNode(
+		QStringLiteral("core.array.set"),
+		QStringLiteral("Array Set"),
+		QStringLiteral("Arrays"),
+		kColorArray,
+		false,
+		false,
+		{
+			PinDescriptor::execIn(),
+			PinDescriptor::dataIn(QStringLiteral("array"), QStringLiteral("Array"), tArrAny),
+			PinDescriptor::dataIn(QStringLiteral("index"), QStringLiteral("Index"), tInt, 0),
+			PinDescriptor::dataIn(QStringLiteral("item"), QStringLiteral("Item"), tAny),
+			PinDescriptor::execOut()
+		},
+		baseArrProps,
+		QStringLiteral("Replaces the element at Index if within bounds.")));
+
+	catalog.registerNode(makeEmitterNode(
+		QStringLiteral("core.array.add"),
+		QStringLiteral("Array Add"),
+		QStringLiteral("Arrays"),
+		kColorArray,
+		false,
+		false,
+		{
+			PinDescriptor::execIn(),
+			PinDescriptor::dataIn(QStringLiteral("array"), QStringLiteral("Array"), tArrAny),
+			PinDescriptor::dataIn(QStringLiteral("item"), QStringLiteral("Item"), tAny),
+			PinDescriptor::execOut(),
+			PinDescriptor::dataOut(QStringLiteral("index"), QStringLiteral("Index"), tInt)
+		},
+		baseArrProps,
+		QStringLiteral("Appends an item to the end of the array and outputs its index.")));
+
+	catalog.registerNode(makeEmitterNode(
+		QStringLiteral("core.array.remove_at"),
+		QStringLiteral("Array Remove Index"),
+		QStringLiteral("Arrays"),
+		kColorArray,
+		false,
+		false,
+		{
+			PinDescriptor::execIn(),
+			PinDescriptor::dataIn(QStringLiteral("array"), QStringLiteral("Array"), tArrAny),
+			PinDescriptor::dataIn(QStringLiteral("index"), QStringLiteral("Index"), tInt, 0),
+			PinDescriptor::execOut()
+		},
+		baseArrProps,
+		QStringLiteral("Removes the element at Index if within bounds.")));
+
+	catalog.registerNode(makeEmitterNode(
+		QStringLiteral("core.array.remove_item"),
+		QStringLiteral("Array Remove Item"),
+		QStringLiteral("Arrays"),
+		kColorArray,
+		false,
+		false,
+		{
+			PinDescriptor::execIn(),
+			PinDescriptor::dataIn(QStringLiteral("array"), QStringLiteral("Array"), tArrAny),
+			PinDescriptor::dataIn(QStringLiteral("item"), QStringLiteral("Item"), tAny),
+			PinDescriptor::execOut(),
+			PinDescriptor::dataOut(QStringLiteral("removed"), QStringLiteral("Removed"), tBool)
+		},
+		baseArrProps,
+		QStringLiteral("Removes the first matching item from the array.")));
+
+	catalog.registerNode(makeEmitterNode(
+		QStringLiteral("core.array.contains"),
+		QStringLiteral("Array Contains"),
+		QStringLiteral("Arrays"),
+		kColorArray,
+		true,
+		false,
+		{
+			PinDescriptor::dataIn(QStringLiteral("array"), QStringLiteral("Array"), tArrAny),
+			PinDescriptor::dataIn(QStringLiteral("item"), QStringLiteral("Item"), tAny),
+			PinDescriptor::dataOut(QStringLiteral("found"), QStringLiteral("Found"), tBool)
+		},
+		baseArrProps,
+		QStringLiteral("Returns true if the array contains the given item.")));
+
+	catalog.registerNode(makeEmitterNode(
+		QStringLiteral("core.array.find"),
+		QStringLiteral("Array Find"),
+		QStringLiteral("Arrays"),
+		kColorArray,
+		true,
+		false,
+		{
+			PinDescriptor::dataIn(QStringLiteral("array"), QStringLiteral("Array"), tArrAny),
+			PinDescriptor::dataIn(QStringLiteral("item"), QStringLiteral("Item"), tAny),
+			PinDescriptor::dataOut(QStringLiteral("index"), QStringLiteral("Index"), tInt)
+		},
+		baseArrProps,
+		QStringLiteral("Returns the index of the first matching item, or -1 if not found.")));
+
+	catalog.registerNode(makeEmitterNode(
+		QStringLiteral("core.array.clear"),
+		QStringLiteral("Array Clear"),
+		QStringLiteral("Arrays"),
+		kColorArray,
+		false,
+		false,
+		{
+			PinDescriptor::execIn(),
+			PinDescriptor::dataIn(QStringLiteral("array"), QStringLiteral("Array"), tArrAny),
+			PinDescriptor::execOut()
+		},
+		baseArrProps,
+		QStringLiteral("Removes all elements from the array.")));
+}
+
 } // namespace
 
 void registerCoreNodes(NodeCatalog &catalog)
@@ -1097,6 +1335,7 @@ void registerCoreNodes(NodeCatalog &catalog)
 	registerVariableNodes(catalog);
 	registerFunctionNodes(catalog);
 	registerTimeNodes(catalog);
+	registerArrayNodes(catalog);
 	registerMathAndVectorNodes(catalog);
 	registerLogicAndStringNodes(catalog);
 	registerUnigineNodes(catalog);

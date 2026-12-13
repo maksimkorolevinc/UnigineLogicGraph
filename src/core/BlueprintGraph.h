@@ -163,4 +163,6 @@ public:
 	bool operator!=(const BlueprintDocument &other) const { return !(*this == other); }
 };
 
+bool isGenericArrayNodeId(const QString &descriptorId);
+
 } // namespace LogicGraph::Core

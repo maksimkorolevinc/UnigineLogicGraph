@@ -156,6 +156,56 @@ protected:
 	}
 };
 
+bool supportsValueEditor(const Core::TypeRegistry &types, const QString &typeId)
+{
+	if (typeId == QStringLiteral("core.bool") ||
+		typeId == QStringLiteral("core.int") ||
+		typeId == QStringLiteral("core.float") ||
+		typeId == QStringLiteral("core.double") ||
+		typeId == QStringLiteral("core.string") ||
+		typeId == QStringLiteral("unigine.node") ||
+		typeId == QStringLiteral("unigine.vec2") ||
+		typeId == QStringLiteral("unigine.vec3") ||
+		typeId == QStringLiteral("unigine.vec4") ||
+		typeId == QStringLiteral("unigine.fvec2") ||
+		typeId == QStringLiteral("unigine.fvec3") ||
+		typeId == QStringLiteral("unigine.fvec4") ||
+		typeId == QStringLiteral("unigine.ivec2") ||
+		typeId == QStringLiteral("unigine.ivec3") ||
+		typeId == QStringLiteral("unigine.quat"))
+	{
+		return true;
+	}
+	const Core::TypeDescriptor *td = types.findType(typeId);
+	return td && td->valueEditorKind == QStringLiteral("enum");
+}
+
+QJsonValue defaultJsonValueForElement(const Core::TypeRegistry &types, const QString &typeId)
+{
+	if (typeId == QStringLiteral("core.bool"))
+		return false;
+	if (typeId == QStringLiteral("core.int"))
+		return 0;
+	if (typeId == QStringLiteral("core.float") || typeId == QStringLiteral("core.double"))
+		return 0.0;
+	if (typeId == QStringLiteral("core.string"))
+		return QString();
+	if (typeId == QStringLiteral("unigine.node"))
+		return QJsonValue();
+	if (typeId == QStringLiteral("unigine.vec2") || typeId == QStringLiteral("unigine.fvec2") || typeId == QStringLiteral("unigine.ivec2"))
+		return QJsonArray{0.0, 0.0};
+	if (typeId == QStringLiteral("unigine.vec3") || typeId == QStringLiteral("unigine.fvec3") || typeId == QStringLiteral("unigine.ivec3"))
+		return QJsonArray{0.0, 0.0, 0.0};
+	if (typeId == QStringLiteral("unigine.vec4") || typeId == QStringLiteral("unigine.fvec4"))
+		return QJsonArray{0.0, 0.0, 0.0, 0.0};
+	if (typeId == QStringLiteral("unigine.quat"))
+		return QJsonArray{0.0, 0.0, 0.0, 1.0};
+	const Core::TypeDescriptor *td = types.findType(typeId);
+	if (td && td->valueEditorKind == QStringLiteral("enum") && !td->enumValues.isEmpty())
+		return td->enumValues.first();
+	return QJsonValue();
+}
+
 } // namespace
 
 DetailsPanel::DetailsPanel(BlueprintGraphModel *model, QWidget *parent)
@@ -688,9 +738,20 @@ void DetailsPanel::rebuildUi()
 		configureCompactForm(form);
 
 		Core::VariableDecl copy = *varDecl;
+		const bool isArr = Core::isArrayTypeId(copy.typeId);
+		const QString baseTypeId = isArr ? Core::arrayElementTypeId(copy.typeId) : copy.typeId;
+
 		auto *nameEdit = new QLineEdit(copy.name, content);
 		nameEdit->setMinimumWidth(0);
-		auto *typeCombo = new QComboBox(content);
+
+		auto *typeRow = new QWidget(content);
+		typeRow->setMinimumWidth(0);
+		typeRow->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+		auto *typeRowLayout = new QHBoxLayout(typeRow);
+		typeRowLayout->setContentsMargins(0, 0, 0, 0);
+		typeRowLayout->setSpacing(4);
+
+		auto *typeCombo = new QComboBox(typeRow);
 		configureCompactCombo(typeCombo);
 		int selIdx = 0;
 		for (const Core::TypeDescriptor *td : m_model->types().allTypes())
@@ -698,10 +759,22 @@ void DetailsPanel::rebuildUi()
 			if (!td || td->isExec || td->isWildcard)
 				continue;
 			typeCombo->addItem(QStringLiteral("%1 (%2)").arg(td->displayName, td->csharpType), td->id);
-			if (td->id == copy.typeId)
+			if (td->id == baseTypeId)
 				selIdx = typeCombo->count() - 1;
 		}
 		typeCombo->setCurrentIndex(selIdx);
+
+		auto *arrBtn = new QToolButton(typeRow);
+		arrBtn->setText(QStringLiteral("[]"));
+		arrBtn->setToolTip(QStringLiteral("Array (List<T>)"));
+		arrBtn->setCheckable(true);
+		arrBtn->setChecked(isArr);
+		arrBtn->setAutoRaise(true);
+		arrBtn->setProperty("lgCompact", true);
+		arrBtn->setFixedSize(24, 22);
+
+		typeRowLayout->addWidget(typeCombo, 1);
+		typeRowLayout->addWidget(arrBtn);
 
 		auto *showCb = new QCheckBox(content);
 		showCb->setChecked(copy.showInEditor);
@@ -711,7 +784,7 @@ void DetailsPanel::rebuildUi()
 		tipEdit->setMinimumWidth(0);
 
 		const QString varId = copy.id;
-		auto commitVar = [this, varId, nameEdit, typeCombo, showCb, groupEdit, tipEdit](const QJsonValue *newDefault) {
+		auto commitVar = [this, varId, nameEdit, typeCombo, arrBtn, showCb, groupEdit, tipEdit](const QJsonValue *newDefault, bool resetDefaultOnTypeChange = false) {
 			if (!m_model)
 				return;
 			const Core::VariableDecl *cur = m_model->document().findVariable(varId);
@@ -720,12 +793,17 @@ void DetailsPanel::rebuildUi()
 			Core::VariableDecl updated = *cur;
 			if (!nameEdit->text().trimmed().isEmpty())
 				updated.name = nameEdit->text().trimmed();
-			updated.typeId = typeCombo->currentData().toString();
+			const QString scalarType = typeCombo->currentData().toString();
+			const QString finalType = arrBtn->isChecked() ? Core::makeArrayTypeId(scalarType) : scalarType;
+			const bool typeChanged = (updated.typeId != finalType);
+			updated.typeId = finalType;
 			updated.showInEditor = showCb->isChecked();
 			updated.category = groupEdit->text().trimmed();
 			updated.tooltip = tipEdit->text().trimmed();
 			if (newDefault)
 				updated.defaultValue = *newDefault;
+			else if (resetDefaultOnTypeChange && typeChanged)
+				updated.defaultValue = Core::isArrayTypeId(finalType) ? QJsonValue(QJsonArray{}) : QJsonValue();
 			m_updatingFromUi = true;
 			m_model->updateVariable(varId, updated);
 			m_updatingFromUi = false;
@@ -735,7 +813,13 @@ void DetailsPanel::rebuildUi()
 		connect(typeCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, commitVar](int) {
 			if (!m_model)
 				return;
-			commitVar(nullptr);
+			commitVar(nullptr, true);
+			rebuildUi();
+		});
+		connect(arrBtn, &QToolButton::toggled, this, [this, commitVar](bool) {
+			if (!m_model)
+				return;
+			commitVar(nullptr, true);
 			rebuildUi();
 		});
 		connect(showCb, &QCheckBox::toggled, this, [commitVar](bool) { commitVar(nullptr); });
@@ -743,18 +827,108 @@ void DetailsPanel::rebuildUi()
 		connect(tipEdit, &QLineEdit::editingFinished, this, [commitVar]() { commitVar(nullptr); });
 
 		form->addRow(QStringLiteral("Name"), nameEdit);
-		form->addRow(QStringLiteral("Type"), typeCombo);
+		form->addRow(QStringLiteral("Type"), typeRow);
 		form->addRow(QStringLiteral("Show In Editor"), showCb);
 		form->addRow(QStringLiteral("Group"), groupEdit);
 		form->addRow(QStringLiteral("Tooltip"), tipEdit);
 
-		if (QWidget *defEditor = createValueEditor(copy.typeId, copy.defaultValue, [commitVar](const QJsonValue &val) {
-				commitVar(&val);
-			}))
+		if (!isArr)
 		{
-			form->addRow(QStringLiteral("Default"), defEditor);
+			if (QWidget *defEditor = createValueEditor(copy.typeId, copy.defaultValue, [commitVar](const QJsonValue &val) {
+					commitVar(&val);
+				}))
+			{
+				form->addRow(QStringLiteral("Default"), defEditor);
+			}
+			root->addLayout(form);
 		}
-		root->addLayout(form);
+		else
+		{
+			root->addLayout(form);
+			if (supportsValueEditor(m_model->types(), baseTypeId))
+			{
+				auto *itemsHdr = new QHBoxLayout();
+				itemsHdr->setContentsMargins(0, 4, 0, 0);
+				itemsHdr->setSpacing(4);
+				itemsHdr->addWidget(makeSectionHeader(QStringLiteral("Default Items"), content), 1);
+				auto *addItemBtn = makeIconToolButton(
+					QStringLiteral("+"),
+					QStringLiteral("Add Default Item"),
+					20,
+					content);
+				itemsHdr->addWidget(addItemBtn);
+				root->addLayout(itemsHdr);
+
+				connect(addItemBtn, &QToolButton::clicked, this, [this, varId, baseTypeId, commitVar]() {
+					if (!m_model)
+						return;
+					const Core::VariableDecl *cur = m_model->document().findVariable(varId);
+					if (!cur)
+						return;
+					QJsonArray arr = cur->defaultValue.toArray();
+					arr.append(defaultJsonValueForElement(m_model->types(), baseTypeId));
+					const QJsonValue nextVal(arr);
+					commitVar(&nextVal);
+					rebuildUi();
+				});
+
+				const QJsonArray initArr = copy.defaultValue.toArray();
+				for (int i = 0; i < initArr.size(); ++i)
+				{
+					auto *itemRow = new QWidget(content);
+					itemRow->setMinimumWidth(0);
+					auto *itemLayout = new QHBoxLayout(itemRow);
+					itemLayout->setContentsMargins(0, 0, 0, 0);
+					itemLayout->setSpacing(4);
+
+					auto *idxLbl = new QLabel(QStringLiteral("[%1]").arg(i), itemRow);
+					idxLbl->setProperty("lgRole", QStringLiteral("muted"));
+					idxLbl->setMinimumWidth(22);
+
+					QWidget *elemEditor = createValueEditor(baseTypeId, initArr[i], [this, varId, i, commitVar](const QJsonValue &val) {
+						if (!m_model)
+							return;
+						const Core::VariableDecl *cur = m_model->document().findVariable(varId);
+						if (!cur)
+							return;
+						QJsonArray arr = cur->defaultValue.toArray();
+						if (i >= 0 && i < arr.size())
+						{
+							arr[i] = val;
+							const QJsonValue nextVal(arr);
+							commitVar(&nextVal);
+						}
+					});
+
+					auto *remBtn = makeIconToolButton(
+						QStringLiteral("x"),
+						QStringLiteral("Remove Item"),
+						20,
+						itemRow);
+					connect(remBtn, &QToolButton::clicked, this, [this, varId, i, commitVar]() {
+						if (!m_model)
+							return;
+						const Core::VariableDecl *cur = m_model->document().findVariable(varId);
+						if (!cur)
+							return;
+						QJsonArray arr = cur->defaultValue.toArray();
+						if (i >= 0 && i < arr.size())
+						{
+							arr.removeAt(i);
+							const QJsonValue nextVal(arr);
+							commitVar(&nextVal);
+							rebuildUi();
+						}
+					});
+
+					itemLayout->addWidget(idxLbl);
+					if (elemEditor)
+						itemLayout->addWidget(elemEditor, 1);
+					itemLayout->addWidget(remBtn);
+					root->addWidget(itemRow);
+				}
+			}
+		}
 	}
 	else if (m_mode == Mode::Function)
 	{
@@ -844,6 +1018,8 @@ void DetailsPanel::rebuildUi()
 			{
 				const Core::FunctionParam &p = params[i];
 				const QString paramId = p.id;
+				const bool pIsArr = Core::isArrayTypeId(p.typeId);
+				const QString pBaseType = pIsArr ? Core::arrayElementTypeId(p.typeId) : p.typeId;
 				auto *rowWidget = new QWidget(content);
 				rowWidget->setMinimumWidth(0);
 				auto *rowLayout = new QHBoxLayout(rowWidget);
@@ -861,10 +1037,19 @@ void DetailsPanel::rebuildUi()
 					if (!td || td->isExec || td->isWildcard)
 						continue;
 					pTypeCombo->addItem(td->displayName, td->id);
-					if (td->id == p.typeId)
+					if (td->id == pBaseType)
 						selIdx = pTypeCombo->count() - 1;
 				}
 				pTypeCombo->setCurrentIndex(selIdx);
+
+				auto *pArrBtn = new QToolButton(rowWidget);
+				pArrBtn->setText(QStringLiteral("[]"));
+				pArrBtn->setToolTip(QStringLiteral("Array (List<T>)"));
+				pArrBtn->setCheckable(true);
+				pArrBtn->setChecked(pIsArr);
+				pArrBtn->setAutoRaise(true);
+				pArrBtn->setProperty("lgCompact", true);
+				pArrBtn->setFixedSize(22, 20);
 
 				auto *delBtn = makeIconToolButton(
 					QStringLiteral("x"),
@@ -872,7 +1057,7 @@ void DetailsPanel::rebuildUi()
 					20,
 					rowWidget);
 
-				auto commitParam = [this, graphId, isOutput, paramId, pNameEdit, pTypeCombo]() {
+				auto commitParam = [this, graphId, isOutput, paramId, pNameEdit, pTypeCombo, pArrBtn]() {
 					if (!m_model)
 						return;
 					const Core::FunctionGraph *cur = m_model->document().findGraph(graphId);
@@ -886,7 +1071,8 @@ void DetailsPanel::rebuildUi()
 						{
 							if (!pNameEdit->text().trimmed().isEmpty())
 								item.name = pNameEdit->text().trimmed();
-							item.typeId = pTypeCombo->currentData().toString();
+							const QString scalar = pTypeCombo->currentData().toString();
+							item.typeId = pArrBtn->isChecked() ? Core::makeArrayTypeId(scalar) : scalar;
 							break;
 						}
 					}
@@ -897,6 +1083,7 @@ void DetailsPanel::rebuildUi()
 
 				connect(pNameEdit, &QLineEdit::editingFinished, this, commitParam);
 				connect(pTypeCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [commitParam](int) { commitParam(); });
+				connect(pArrBtn, &QToolButton::toggled, this, [commitParam](bool) { commitParam(); });
 				connect(delBtn, &QToolButton::clicked, this, [this, graphId, isOutput, paramId]() {
 					if (!m_model)
 						return;
@@ -916,6 +1103,7 @@ void DetailsPanel::rebuildUi()
 
 				rowLayout->addWidget(pNameEdit, 1);
 				rowLayout->addWidget(pTypeCombo, 1);
+				rowLayout->addWidget(pArrBtn);
 				rowLayout->addWidget(delBtn);
 				root->addWidget(rowWidget);
 			}
@@ -991,6 +1179,8 @@ void DetailsPanel::rebuildUi()
 		for (const Core::FunctionParam &p : disp->params)
 		{
 			const QString paramId = p.id;
+			const bool pIsArr = Core::isArrayTypeId(p.typeId);
+			const QString pBaseType = pIsArr ? Core::arrayElementTypeId(p.typeId) : p.typeId;
 			auto *rowWidget = new QWidget(content);
 			rowWidget->setMinimumWidth(0);
 			auto *rowLayout = new QHBoxLayout(rowWidget);
@@ -1008,10 +1198,19 @@ void DetailsPanel::rebuildUi()
 				if (!td || td->isExec || td->isWildcard)
 					continue;
 				pTypeCombo->addItem(td->displayName, td->id);
-				if (td->id == p.typeId)
+				if (td->id == pBaseType)
 					selIdx = pTypeCombo->count() - 1;
 			}
 			pTypeCombo->setCurrentIndex(selIdx);
+
+			auto *pArrBtn = new QToolButton(rowWidget);
+			pArrBtn->setText(QStringLiteral("[]"));
+			pArrBtn->setToolTip(QStringLiteral("Array (List<T>)"));
+			pArrBtn->setCheckable(true);
+			pArrBtn->setChecked(pIsArr);
+			pArrBtn->setAutoRaise(true);
+			pArrBtn->setProperty("lgCompact", true);
+			pArrBtn->setFixedSize(22, 20);
 
 			auto *delBtn = makeIconToolButton(
 				QStringLiteral("x"),
@@ -1019,7 +1218,7 @@ void DetailsPanel::rebuildUi()
 				20,
 				rowWidget);
 
-			auto commitParam = [this, dispId, paramId, pNameEdit, pTypeCombo]() {
+			auto commitParam = [this, dispId, paramId, pNameEdit, pTypeCombo, pArrBtn]() {
 				if (!m_model)
 					return;
 				const Core::EventDispatcherDecl *cur = m_model->document().findEventDispatcher(dispId);
@@ -1032,7 +1231,8 @@ void DetailsPanel::rebuildUi()
 					{
 						if (!pNameEdit->text().trimmed().isEmpty())
 							item.name = pNameEdit->text().trimmed();
-						item.typeId = pTypeCombo->currentData().toString();
+						const QString scalar = pTypeCombo->currentData().toString();
+						item.typeId = pArrBtn->isChecked() ? Core::makeArrayTypeId(scalar) : scalar;
 						break;
 					}
 				}
@@ -1043,6 +1243,7 @@ void DetailsPanel::rebuildUi()
 
 			connect(pNameEdit, &QLineEdit::editingFinished, this, commitParam);
 			connect(pTypeCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [commitParam](int) { commitParam(); });
+			connect(pArrBtn, &QToolButton::toggled, this, [commitParam](bool) { commitParam(); });
 			connect(delBtn, &QToolButton::clicked, this, [this, dispId, paramId]() {
 				if (!m_model)
 					return;
@@ -1061,6 +1262,7 @@ void DetailsPanel::rebuildUi()
 
 			rowLayout->addWidget(pNameEdit, 1);
 			rowLayout->addWidget(pTypeCombo, 1);
+			rowLayout->addWidget(pArrBtn);
 			rowLayout->addWidget(delBtn);
 			root->addWidget(rowWidget);
 		}
@@ -1408,6 +1610,81 @@ void DetailsPanel::rebuildUi()
 			});
 			propForm->addRow(QStringLiteral("Enum Type"), enumCombo);
 			hasProps = true;
+		}
+
+		if (node->descriptorId == QStringLiteral("core.flow.cast"))
+		{
+			auto *castCombo = new QComboBox(content);
+			configureCompactCombo(castCombo);
+			const QString curTarget = node->properties.value(QStringLiteral("targetTypeId")).toString();
+			int selIdx = -1;
+			for (const Core::TypeDescriptor *td : m_model->types().allTypes())
+			{
+				if (!td || !m_model->types().isReferenceType(td->id))
+					continue;
+				castCombo->addItem(QStringLiteral("%1 (%2)").arg(td->displayName, td->csharpType), td->id);
+				if (td->id == curTarget)
+					selIdx = castCombo->count() - 1;
+			}
+			if (selIdx >= 0)
+				castCombo->setCurrentIndex(selIdx);
+			connect(castCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, castCombo](int) {
+				if (!m_model)
+					return;
+				m_updatingFromUi = true;
+				m_model->setNodeProperty(m_nodeId, QStringLiteral("targetTypeId"), castCombo->currentData().toString());
+				m_updatingFromUi = false;
+				rebuildUi();
+			});
+			propForm->addRow(QStringLiteral("Target Type"), castCombo);
+			hasProps = true;
+		}
+
+		if (Core::isGenericArrayNodeId(node->descriptorId))
+		{
+			auto *elemCombo = new QComboBox(content);
+			configureCompactCombo(elemCombo);
+			elemCombo->addItem(QStringLiteral("Wildcard (Auto)"), QString());
+			const QString curElem = node->properties.value(QStringLiteral("elementTypeId")).toString();
+			int selIdx = 0;
+			for (const Core::TypeDescriptor *td : m_model->types().allTypes())
+			{
+				if (!td || td->isExec || td->isWildcard)
+					continue;
+				elemCombo->addItem(QStringLiteral("%1 (%2)").arg(td->displayName, td->csharpType), td->id);
+				if (td->id == curElem)
+					selIdx = elemCombo->count() - 1;
+			}
+			elemCombo->setCurrentIndex(selIdx);
+			connect(elemCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, elemCombo](int) {
+				if (!m_model)
+					return;
+				m_updatingFromUi = true;
+				m_model->setNodeProperty(m_nodeId, QStringLiteral("elementTypeId"), elemCombo->currentData().toString());
+				m_updatingFromUi = false;
+				rebuildUi();
+			});
+			propForm->addRow(QStringLiteral("Element Type"), elemCombo);
+			hasProps = true;
+
+			if (node->descriptorId == QStringLiteral("core.array.make"))
+			{
+				auto *countSpin = new QSpinBox(content);
+				countSpin->setRange(0, 32);
+				countSpin->setKeyboardTracking(false);
+				countSpin->setMinimumWidth(0);
+				countSpin->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+				countSpin->setValue(std::clamp(node->properties.value(QStringLiteral("itemCount")).toInt(2), 0, 32));
+				connect(countSpin, qOverload<int>(&QSpinBox::valueChanged), this, [this](int count) {
+					if (!m_model)
+						return;
+					m_updatingFromUi = true;
+					m_model->setNodeProperty(m_nodeId, QStringLiteral("itemCount"), count);
+					m_updatingFromUi = false;
+					rebuildUi();
+				});
+				propForm->addRow(QStringLiteral("Items"), countSpin);
+			}
 		}
 
 		if (hasProps)

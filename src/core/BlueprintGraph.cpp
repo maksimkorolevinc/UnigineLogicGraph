@@ -436,6 +436,21 @@ bool FunctionGraph::fromJson(const QJsonObject &json, FunctionGraph &out, QStrin
 	return true;
 }
 
+bool isGenericArrayNodeId(const QString &descriptorId)
+{
+	return descriptorId == QStringLiteral("core.array.make") ||
+		descriptorId == QStringLiteral("core.array.for_each") ||
+		descriptorId == QStringLiteral("core.array.length") ||
+		descriptorId == QStringLiteral("core.array.get") ||
+		descriptorId == QStringLiteral("core.array.set") ||
+		descriptorId == QStringLiteral("core.array.add") ||
+		descriptorId == QStringLiteral("core.array.remove_at") ||
+		descriptorId == QStringLiteral("core.array.remove_item") ||
+		descriptorId == QStringLiteral("core.array.contains") ||
+		descriptorId == QStringLiteral("core.array.find") ||
+		descriptorId == QStringLiteral("core.array.clear");
+}
+
 BlueprintDocument::BlueprintDocument()
 {
 	FunctionGraph eg;
@@ -672,6 +687,48 @@ std::vector<PinDescriptor> BlueprintDocument::resolveNodePins(
 				resolved.push_back(PinDescriptor::dataIn(p.id, p.name, p.typeId, p.defaultValue));
 			for (const FunctionParam &p : target->outputs)
 				resolved.push_back(PinDescriptor::dataOut(p.id, p.name, p.typeId));
+		}
+	}
+	else if (node.descriptorId == QStringLiteral("core.flow.cast"))
+	{
+		const QString targetTypeId = node.properties.value(QStringLiteral("targetTypeId")).toString().trimmed();
+		const QString resolvedType = targetTypeId.isEmpty() ? QStringLiteral("core.any") : targetTypeId;
+		for (PinDescriptor &p : resolved)
+		{
+			if (p.id == QStringLiteral("result") && p.direction == PinDirection::Out)
+				p.typeId = resolvedType;
+		}
+	}
+	else if (isGenericArrayNodeId(node.descriptorId))
+	{
+		const QString rawElem = node.properties.value(QStringLiteral("elementTypeId")).toString().trimmed();
+		const QString elemType = (rawElem.isEmpty() || rawElem == QStringLiteral("core.wildcard") || isArrayTypeId(rawElem))
+			? QStringLiteral("core.any")
+			: rawElem;
+		const QString arrType = makeArrayTypeId(elemType);
+
+		if (node.descriptorId == QStringLiteral("core.array.make"))
+		{
+			const int itemCount = std::clamp(node.properties.value(QStringLiteral("itemCount")).toInt(2), 0, 32);
+			resolved.clear();
+			for (int i = 0; i < itemCount; ++i)
+			{
+				resolved.push_back(PinDescriptor::dataIn(
+					QStringLiteral("elem_%1").arg(i),
+					QStringLiteral("[%1]").arg(i),
+					elemType));
+			}
+			resolved.push_back(PinDescriptor::dataOut(QStringLiteral("array"), QStringLiteral("Array"), arrType));
+		}
+		else
+		{
+			for (PinDescriptor &p : resolved)
+			{
+				if (p.id == QStringLiteral("array"))
+					p.typeId = arrType;
+				else if (p.id == QStringLiteral("item") || p.id == QStringLiteral("element"))
+					p.typeId = elemType;
+			}
 		}
 	}
 	return resolved;

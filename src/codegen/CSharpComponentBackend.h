@@ -45,6 +45,10 @@ public:
 	virtual void enterCallbackScope() = 0;
 	virtual void leaveCallbackScope() = 0;
 	virtual bool inCallbackScope() const = 0;
+	virtual void enterLoopScope(quint64 loopNodeId) = 0;
+	virtual void leaveLoopScope(quint64 loopNodeId) = 0;
+	virtual bool isInsideLoop(quint64 loopNodeId) const = 0;
+	virtual bool isInnermostLoop(quint64 loopNodeId) const = 0;
 	virtual void addDiagnostic(DiagnosticSeverity severity, quint64 nodeId, const QString &message, const QString &pinId = {}) = 0;
 };
 

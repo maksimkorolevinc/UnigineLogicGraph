@@ -982,6 +982,245 @@ void testPhase3CClipboardAndSnapshots()
 	LG_CHECK(snapshotA == doc);
 }
 
+QString testPhase4ACollectionsCastAndIsValid()
+{
+	TypeRegistry types = TypeRegistry::createDefault();
+	types.registerType({
+		QStringLiteral("unigine.object_mesh_static"),
+		QStringLiteral("ObjectMeshStatic"),
+		QStringLiteral("ObjectMeshStatic"),
+		QStringLiteral("null"),
+		QStringLiteral("#3B9EFF"),
+		QStringLiteral("unigine.object"),
+		false,
+		false,
+		QString()
+	});
+
+	// 1. Compositional array<T> type rules
+	LG_CHECK(types.isValidType(QStringLiteral("array<core.float>")));
+	LG_CHECK(types.isValidType(QStringLiteral("array<unigine.node>")));
+	LG_CHECK(!types.isValidType(QStringLiteral("array<array<core.float>>")));
+	LG_CHECK(!types.isValidType(QStringLiteral("array<core.exec>")));
+	LG_CHECK(types.csharpTypeFor(QStringLiteral("array<core.float>")) == QStringLiteral("List<float>"));
+	LG_CHECK(types.displayNameForType(QStringLiteral("array<core.float>")) == QStringLiteral("Float[]"));
+	LG_CHECK(types.displayNameForType(QStringLiteral("array<core.any>")) == QStringLiteral("Array"));
+	LG_CHECK(types.canConnect(QStringLiteral("array<core.float>"), QStringLiteral("array<core.any>")));
+	LG_CHECK(!types.canConnect(QStringLiteral("core.float"), QStringLiteral("array<core.any>")));
+	LG_CHECK(!types.canConnect(QStringLiteral("array<core.float>"), QStringLiteral("array<core.int>")));
+	LG_CHECK(!types.canConnect(QStringLiteral("array<unigine.object>"), QStringLiteral("array<unigine.node>"))); // List<T> invariance
+	LG_CHECK(types.canConnect(QStringLiteral("array<core.float>"), QStringLiteral("core.any")));
+	LG_CHECK(types.formatLiteralCSharp(QStringLiteral("array<core.float>"), QJsonValue()) == QStringLiteral("new List<float>()"));
+	LG_CHECK(types.formatLiteralCSharp(QStringLiteral("array<core.int>"), QJsonArray{1, 2, 3}) == QStringLiteral("new List<int> { 1, 2, 3 }"));
+
+	NodeCatalog catalog;
+	registerCoreNodes(catalog);
+
+	// 2. Build realistic Phase 4A BlueprintDocument
+	BlueprintDocument doc;
+	doc.className = QStringLiteral("Phase4AVerifyComponent");
+	doc.variables = {
+		{QStringLiteral("v_scores"), QStringLiteral("scores"), QStringLiteral("array<core.float>"), QJsonArray{1.5, 2.5}, true, QStringLiteral("Collections"), QString()},
+		{QStringLiteral("v_targets"), QStringLiteral("targets"), QStringLiteral("array<unigine.node>"), QJsonArray{}, true, QStringLiteral("Collections"), QString()},
+		{QStringLiteral("v_sum"), QStringLiteral("lastSum"), QStringLiteral("core.float"), 0.0, true, QStringLiteral("Collections"), QString()}
+	};
+
+	// User function: SumScores(List<float> values) -> float
+	FunctionGraph sumFn;
+	sumFn.id = QStringLiteral("func_sum_scores");
+	sumFn.name = QStringLiteral("SumScores");
+	sumFn.isEventGraph = false;
+	sumFn.inputs = {
+		{QStringLiteral("p_vals"), QStringLiteral("values"), QStringLiteral("array<core.float>"), QJsonArray{}}
+	};
+	sumFn.outputs = {
+		{QStringLiteral("p_total"), QStringLiteral("total"), QStringLiteral("core.float"), 0.0}
+	};
+
+	const quint64 fnEntry = sumFn.addNode(QStringLiteral("core.func.entry"));
+	const quint64 fnLen = sumFn.addNode(QStringLiteral("core.array.length"), {}, {{QStringLiteral("elementTypeId"), QStringLiteral("core.float")}});
+	const quint64 fnGet = sumFn.addNode(QStringLiteral("core.array.get"), {}, {{QStringLiteral("elementTypeId"), QStringLiteral("core.float")}});
+	if (auto *gn = sumFn.findNode(fnGet))
+		gn->pinDefaultValues.insert(QStringLiteral("index"), 0);
+	const quint64 fnContains = sumFn.addNode(QStringLiteral("core.array.contains"), {}, {{QStringLiteral("elementTypeId"), QStringLiteral("core.float")}});
+	if (auto *cn = sumFn.findNode(fnContains))
+		cn->pinDefaultValues.insert(QStringLiteral("item"), 2.5);
+	const quint64 fnFind = sumFn.addNode(QStringLiteral("core.array.find"), {}, {{QStringLiteral("elementTypeId"), QStringLiteral("core.float")}});
+	if (auto *fn = sumFn.findNode(fnFind))
+		fn->pinDefaultValues.insert(QStringLiteral("item"), 1.5);
+	const quint64 fnForEach = sumFn.addNode(QStringLiteral("core.array.for_each"), {}, {{QStringLiteral("elementTypeId"), QStringLiteral("core.float")}});
+	const quint64 fnCmpNeg = sumFn.addNode(QStringLiteral("core.logic.compare_float"), {}, {{QStringLiteral("op"), QStringLiteral("<")}});
+	if (auto *cn = sumFn.findNode(fnCmpNeg))
+		cn->pinDefaultValues.insert(QStringLiteral("b"), 0.0);
+	const quint64 fnBreakBranch = sumFn.addNode(QStringLiteral("core.flow.branch"));
+	const quint64 fnGetSum = sumFn.addNode(QStringLiteral("core.var.get"), {}, {{QStringLiteral("variableId"), QStringLiteral("v_sum")}});
+	const quint64 fnAddSum = sumFn.addNode(QStringLiteral("core.math.add_float"));
+	const quint64 fnSetSum = sumFn.addNode(QStringLiteral("core.var.set"), {}, {{QStringLiteral("variableId"), QStringLiteral("v_sum")}});
+	const quint64 fnBranchFound = sumFn.addNode(QStringLiteral("core.flow.branch"));
+	const quint64 fnRet = sumFn.addNode(QStringLiteral("core.func.return"));
+	const quint64 fnLogInfo = sumFn.addNode(QStringLiteral("unigine.debug.log_message"));
+	const quint64 fnAddCount = sumFn.addNode(QStringLiteral("core.math.add_int"));
+	const quint64 fnToStr = sumFn.addNode(QStringLiteral("core.string.to_string"));
+
+	sumFn.addWire(fnEntry, QStringLiteral("exec"), fnForEach, QStringLiteral("exec"));
+	sumFn.addWire(fnEntry, QStringLiteral("p_vals"), fnForEach, QStringLiteral("array"));
+	sumFn.addWire(fnEntry, QStringLiteral("p_vals"), fnLen, QStringLiteral("array"));
+	sumFn.addWire(fnEntry, QStringLiteral("p_vals"), fnGet, QStringLiteral("array"));
+	sumFn.addWire(fnEntry, QStringLiteral("p_vals"), fnContains, QStringLiteral("array"));
+	sumFn.addWire(fnEntry, QStringLiteral("p_vals"), fnFind, QStringLiteral("array"));
+
+	sumFn.addWire(fnForEach, QStringLiteral("element"), fnCmpNeg, QStringLiteral("a"));
+	sumFn.addWire(fnForEach, QStringLiteral("body"), fnBreakBranch, QStringLiteral("exec"));
+	sumFn.addWire(fnCmpNeg, QStringLiteral("result"), fnBreakBranch, QStringLiteral("condition"));
+	sumFn.addWire(fnBreakBranch, QStringLiteral("true"), fnForEach, QStringLiteral("break"));
+	sumFn.addWire(fnBreakBranch, QStringLiteral("false"), fnSetSum, QStringLiteral("exec"));
+	sumFn.addWire(fnGetSum, QStringLiteral("value"), fnAddSum, QStringLiteral("a"));
+	sumFn.addWire(fnForEach, QStringLiteral("element"), fnAddSum, QStringLiteral("b"));
+	sumFn.addWire(fnAddSum, QStringLiteral("result"), fnSetSum, QStringLiteral("value"));
+
+	sumFn.addWire(fnLen, QStringLiteral("length"), fnAddCount, QStringLiteral("a"));
+	sumFn.addWire(fnFind, QStringLiteral("index"), fnAddCount, QStringLiteral("b"));
+	sumFn.addWire(fnAddCount, QStringLiteral("result"), fnToStr, QStringLiteral("value"));
+	sumFn.addWire(fnToStr, QStringLiteral("result"), fnLogInfo, QStringLiteral("message"));
+
+	sumFn.addWire(fnForEach, QStringLiteral("completed"), fnBranchFound, QStringLiteral("exec"));
+	sumFn.addWire(fnContains, QStringLiteral("found"), fnBranchFound, QStringLiteral("condition"));
+	sumFn.addWire(fnBranchFound, QStringLiteral("true"), fnLogInfo, QStringLiteral("exec"));
+	sumFn.addWire(fnLogInfo, QStringLiteral("exec"), fnRet, QStringLiteral("exec"));
+	sumFn.addWire(fnBranchFound, QStringLiteral("false"), fnRet, QStringLiteral("exec"));
+	sumFn.addWire(fnGet, QStringLiteral("item"), fnRet, QStringLiteral("p_total"));
+
+	doc.graphs.push_back(std::move(sumFn));
+
+	// EventGraph: MakeArray -> Set scores -> Add -> Set -> RemoveAt -> RemoveItem -> Clear -> Call SumScores -> GetNodeByName -> IsValid -> IsValid? -> CastTo(Mesh & Component)
+	FunctionGraph &eg = doc.eventGraph();
+	const quint64 nInit = eg.addNode(QStringLiteral("core.event.init"));
+	const quint64 nMake = eg.addNode(QStringLiteral("core.array.make"), {}, {
+		{QStringLiteral("elementTypeId"), QStringLiteral("core.float")},
+		{QStringLiteral("itemCount"), 3}
+	});
+	if (auto *mn = eg.findNode(nMake))
+	{
+		mn->pinDefaultValues.insert(QStringLiteral("elem_0"), 1.0);
+		mn->pinDefaultValues.insert(QStringLiteral("elem_1"), 2.0);
+		mn->pinDefaultValues.insert(QStringLiteral("elem_2"), -1.0);
+	}
+	const quint64 nSetScores = eg.addNode(QStringLiteral("core.var.set"), {}, {{QStringLiteral("variableId"), QStringLiteral("v_scores")}});
+	const quint64 nGetScores = eg.addNode(QStringLiteral("core.var.get"), {}, {{QStringLiteral("variableId"), QStringLiteral("v_scores")}});
+	const quint64 nArrAdd = eg.addNode(QStringLiteral("core.array.add"), {}, {{QStringLiteral("elementTypeId"), QStringLiteral("core.float")}});
+	if (auto *an = eg.findNode(nArrAdd))
+		an->pinDefaultValues.insert(QStringLiteral("item"), 9.5);
+	const quint64 nArrSet = eg.addNode(QStringLiteral("core.array.set"), {}, {{QStringLiteral("elementTypeId"), QStringLiteral("core.float")}});
+	if (auto *sn = eg.findNode(nArrSet))
+	{
+		sn->pinDefaultValues.insert(QStringLiteral("index"), 0);
+		sn->pinDefaultValues.insert(QStringLiteral("item"), 4.2);
+	}
+	const quint64 nArrRemAt = eg.addNode(QStringLiteral("core.array.remove_at"), {}, {{QStringLiteral("elementTypeId"), QStringLiteral("core.float")}});
+	if (auto *rn = eg.findNode(nArrRemAt))
+		rn->pinDefaultValues.insert(QStringLiteral("index"), 1);
+	const quint64 nArrRemItem = eg.addNode(QStringLiteral("core.array.remove_item"), {}, {{QStringLiteral("elementTypeId"), QStringLiteral("core.float")}});
+	if (auto *rin = eg.findNode(nArrRemItem))
+		rin->pinDefaultValues.insert(QStringLiteral("item"), 9.5);
+	const quint64 nCallSum = eg.addNode(QStringLiteral("core.func.call"), {}, {{QStringLiteral("graphId"), QStringLiteral("func_sum_scores")}});
+	const quint64 nArrClear = eg.addNode(QStringLiteral("core.array.clear"), {}, {{QStringLiteral("elementTypeId"), QStringLiteral("core.float")}});
+
+	const quint64 nGetNode = eg.addNode(QStringLiteral("unigine.world.get_node_by_name"));
+	if (auto *gn = eg.findNode(nGetNode))
+		gn->pinDefaultValues.insert(QStringLiteral("name"), QStringLiteral("Player"));
+	const quint64 nIsValidExec = eg.addNode(QStringLiteral("core.flow.is_valid"));
+	const quint64 nIsValidPure = eg.addNode(QStringLiteral("core.logic.is_valid"));
+	const quint64 nCastMesh = eg.addNode(QStringLiteral("core.flow.cast"), {}, {{QStringLiteral("targetTypeId"), QStringLiteral("unigine.object_mesh_static")}});
+	const quint64 nCastComp = eg.addNode(QStringLiteral("core.flow.cast"), {}, {{QStringLiteral("targetTypeId"), QStringLiteral("unigine.component")}});
+	const quint64 nLogValid = eg.addNode(QStringLiteral("unigine.debug.log_message"));
+	const quint64 nLogInvalid = eg.addNode(QStringLiteral("unigine.debug.log_message"));
+	if (auto *li = eg.findNode(nLogInvalid))
+		li->pinDefaultValues.insert(QStringLiteral("message"), QStringLiteral("MissingNode"));
+	const quint64 nLogMerge = eg.addNode(QStringLiteral("unigine.debug.log_message"));
+
+	eg.addWire(nInit, QStringLiteral("exec"), nSetScores, QStringLiteral("exec"));
+	eg.addWire(nMake, QStringLiteral("array"), nSetScores, QStringLiteral("value"));
+	eg.addWire(nSetScores, QStringLiteral("exec"), nArrAdd, QStringLiteral("exec"));
+	eg.addWire(nGetScores, QStringLiteral("value"), nArrAdd, QStringLiteral("array"));
+	eg.addWire(nArrAdd, QStringLiteral("exec"), nArrSet, QStringLiteral("exec"));
+	eg.addWire(nGetScores, QStringLiteral("value"), nArrSet, QStringLiteral("array"));
+	eg.addWire(nArrSet, QStringLiteral("exec"), nArrRemAt, QStringLiteral("exec"));
+	eg.addWire(nGetScores, QStringLiteral("value"), nArrRemAt, QStringLiteral("array"));
+	eg.addWire(nArrRemAt, QStringLiteral("exec"), nArrRemItem, QStringLiteral("exec"));
+	eg.addWire(nGetScores, QStringLiteral("value"), nArrRemItem, QStringLiteral("array"));
+	eg.addWire(nArrRemItem, QStringLiteral("exec"), nCallSum, QStringLiteral("exec"));
+	eg.addWire(nGetScores, QStringLiteral("value"), nCallSum, QStringLiteral("p_vals"));
+	eg.addWire(nCallSum, QStringLiteral("exec"), nArrClear, QStringLiteral("exec"));
+	eg.addWire(nGetScores, QStringLiteral("value"), nArrClear, QStringLiteral("array"));
+
+	eg.addWire(nArrClear, QStringLiteral("exec"), nGetNode, QStringLiteral("exec"));
+	eg.addWire(nGetNode, QStringLiteral("exec"), nIsValidExec, QStringLiteral("exec"));
+	eg.addWire(nGetNode, QStringLiteral("node"), nIsValidExec, QStringLiteral("object"));
+	eg.addWire(nGetNode, QStringLiteral("node"), nIsValidPure, QStringLiteral("object"));
+	eg.addWire(nIsValidExec, QStringLiteral("valid"), nCastMesh, QStringLiteral("exec"));
+	eg.addWire(nGetNode, QStringLiteral("node"), nCastMesh, QStringLiteral("object"));
+	eg.addWire(nCastMesh, QStringLiteral("success"), nCastComp, QStringLiteral("exec"));
+	eg.addWire(nCastMesh, QStringLiteral("result"), nCastComp, QStringLiteral("object"));
+	eg.addWire(nCastComp, QStringLiteral("success"), nLogValid, QStringLiteral("exec"));
+	eg.addWire(nIsValidPure, QStringLiteral("valid"), nLogValid, QStringLiteral("message"));
+	eg.addWire(nIsValidExec, QStringLiteral("not_valid"), nLogInvalid, QStringLiteral("exec"));
+	eg.addWire(nLogValid, QStringLiteral("exec"), nLogMerge, QStringLiteral("exec"));
+	eg.addWire(nLogInvalid, QStringLiteral("exec"), nLogMerge, QStringLiteral("exec"));
+	eg.addWire(nCastMesh, QStringLiteral("failed"), nLogMerge, QStringLiteral("exec"));
+	eg.addWire(nCastComp, QStringLiteral("failed"), nLogMerge, QStringLiteral("exec"));
+
+	// Verify round-trip serialization preserves array<T> variables, params & properties
+	QString err;
+	const auto parsed = BlueprintDocument::fromJson(doc.toJson(), &err);
+	LG_CHECK(parsed.has_value());
+	LG_CHECK(parsed->variables[0].typeId == QStringLiteral("array<core.float>"));
+	LG_CHECK(parsed->variables[0].defaultValue.toArray().size() == 2);
+	LG_CHECK(parsed->graphs[1].inputs[0].typeId == QStringLiteral("array<core.float>"));
+
+	const CSharpComponentBackend backend;
+	const CompileResult res = backend.compile(*parsed, types, catalog);
+	if (!res.ok)
+	{
+		for (const CompileDiagnostic &d : res.diagnostics)
+			std::cerr << "Phase4A CompileDiagnostic: " << d.message.toStdString() << "\n";
+	}
+	LG_CHECK(res.ok);
+	LG_CHECK(res.generatedCode.contains(QStringLiteral("using System.Collections.Generic;")));
+	LG_CHECK(res.generatedCode.contains(QStringLiteral("public List<float> scores = new List<float> { 1.5f, 2.5f };")));
+	LG_CHECK(res.generatedCode.contains(QStringLiteral("public List<Node> targets = new List<Node>();")));
+	LG_CHECK(res.generatedCode.contains(QStringLiteral("private static bool _IsValidObject(object obj)")));
+	LG_CHECK(res.generatedCode.contains(QStringLiteral("ComponentSystem.GetComponent<Component>(")));
+	LG_CHECK(res.generatedCode.contains(QStringLiteral("as ObjectMeshStatic;")));
+	LG_CHECK(res.generatedCode.contains(QStringLiteral("_LgArrayGet(")));
+	LG_CHECK(res.generatedCode.contains(QStringLiteral("_LgArrayAdd(")));
+	LG_CHECK(res.generatedCode.contains(QStringLiteral("break;")));
+
+	// 3. Negative test: triggering For Each Break inside a Delay callback must fail compilation cleanly
+	BlueprintDocument badBreakDoc;
+	badBreakDoc.className = QStringLiteral("BadBreakComponent");
+	badBreakDoc.variables = {
+		{QStringLiteral("v_arr"), QStringLiteral("items"), QStringLiteral("array<core.int>"), QJsonArray{1, 2}, true, QString(), QString()}
+	};
+	FunctionGraph &bg = badBreakDoc.eventGraph();
+	const quint64 bInit = bg.addNode(QStringLiteral("core.event.init"));
+	const quint64 bGet = bg.addNode(QStringLiteral("core.var.get"), {}, {{QStringLiteral("variableId"), QStringLiteral("v_arr")}});
+	const quint64 bFor = bg.addNode(QStringLiteral("core.array.for_each"), {}, {{QStringLiteral("elementTypeId"), QStringLiteral("core.int")}});
+	const quint64 bDelay = bg.addNode(QStringLiteral("core.time.delay"));
+	bg.addWire(bInit, QStringLiteral("exec"), bFor, QStringLiteral("exec"));
+	bg.addWire(bGet, QStringLiteral("value"), bFor, QStringLiteral("array"));
+	bg.addWire(bFor, QStringLiteral("body"), bDelay, QStringLiteral("exec"));
+	bg.addWire(bDelay, QStringLiteral("completed"), bFor, QStringLiteral("break"));
+
+	const CompileResult badBreakRes = backend.compile(badBreakDoc, types, catalog);
+	LG_CHECK(!badBreakRes.ok);
+	const bool hasBreakErr = std::any_of(badBreakRes.diagnostics.begin(), badBreakRes.diagnostics.end(), [](const CompileDiagnostic &d) {
+		return d.severity == DiagnosticSeverity::Error && d.message.contains(QStringLiteral("Break"), Qt::CaseInsensitive);
+	});
+	LG_CHECK(hasBreakErr);
+
+	return res.generatedCode;
+}
+
 } // namespace
 
 int main(int argc, char *argv[])
@@ -993,6 +1232,7 @@ int main(int argc, char *argv[])
 	QString projectCatalogPath;
 	QString emitProjPath;
 	QString emitPhase3bPath;
+	QString emitPhase4aPath;
 	for (int i = 1; i + 1 < argc; ++i)
 	{
 		const QString arg = QString::fromLocal8Bit(argv[i]);
@@ -1010,6 +1250,8 @@ int main(int argc, char *argv[])
 			emitProjPath = QString::fromLocal8Bit(argv[i + 1]);
 		else if (arg == QStringLiteral("--emit-phase3b-cs"))
 			emitPhase3bPath = QString::fromLocal8Bit(argv[i + 1]);
+		else if (arg == QStringLiteral("--emit-phase4a-cs"))
+			emitPhase4aPath = QString::fromLocal8Bit(argv[i + 1]);
 	}
 
 	auto writeTextFile = [](const QString &path, const QString &text) -> bool {
@@ -1048,8 +1290,11 @@ int main(int argc, char *argv[])
 		if (!emitPhase3bPath.isEmpty() && !writeTextFile(emitPhase3bPath, phase3bCs))
 			return 2;
 		testPhase3CClipboardAndSnapshots();
+		const QString phase4aCs = testPhase4ACollectionsCastAndIsValid();
+		if (!emitPhase4aPath.isEmpty() && !writeTextFile(emitPhase4aPath, phase4aCs))
+			return 2;
 
-		int passed = 10;
+		int passed = 11;
 		if (!catalogPath.isEmpty())
 		{
 			const QString apiCs = testApiCatalogLoadAndCompile(catalogPath);

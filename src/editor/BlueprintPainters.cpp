@@ -30,14 +30,11 @@ QColor colorForType(const BlueprintGraphModel *model, const QString &typeId)
 {
 	if (model)
 	{
-		if (const Core::TypeDescriptor *td = model->types().findType(typeId))
-		{
-			if (td->isExec)
-				return QColor(248, 250, 252);
-			const QColor c(td->colorHex);
-			if (c.isValid())
-				return c;
-		}
+		if (const Core::TypeDescriptor *td = model->types().findType(typeId); td && td->isExec)
+			return QColor(248, 250, 252);
+		const QColor c(model->types().colorHexForType(typeId));
+		if (c.isValid())
+			return c;
 	}
 	if (typeId == QStringLiteral("core.exec"))
 		return QColor(248, 250, 252);
@@ -69,6 +66,32 @@ void drawDataPinCircle(QPainter *painter, const QPointF &center, double scale, b
 	painter->setPen(QPen(color, 1.5));
 	painter->setBrush(filled ? QBrush(color) : QBrush(QColor(38, 39, 41)));
 	painter->drawEllipse(center, r, r);
+	painter->restore();
+}
+
+void drawArrayPinGrid(QPainter *painter, const QPointF &center, double scale, bool filled, const QColor &color)
+{
+	const double cell = 2.4 * scale;
+	const double step = 3.2 * scale;
+	painter->save();
+	painter->setPen(Qt::NoPen);
+	for (int row = -1; row <= 1; ++row)
+	{
+		for (int col = -1; col <= 1; ++col)
+		{
+			const bool isCenter = (row == 0 && col == 0);
+			const QRectF r(
+				center.x() + col * step - cell * 0.5,
+				center.y() + row * step - cell * 0.5,
+				cell,
+				cell);
+			if (isCenter && !filled)
+				painter->setBrush(QColor(38, 39, 41));
+			else
+				painter->setBrush(color);
+			painter->drawRect(r);
+		}
+	}
 	painter->restore();
 }
 
@@ -127,6 +150,11 @@ void BlueprintNodePainter::paint(QPainter *painter, QtNodes::NodeGraphicsObject 
 		{
 			drawExecArrow(painter, pIn, 1.0, inConn, pinColor);
 			drawExecArrow(painter, pOut, 1.0, outConn, pinColor);
+		}
+		else if (Core::isArrayTypeId(dataType.id))
+		{
+			drawArrayPinGrid(painter, pIn, 1.0, inConn, pinColor);
+			drawArrayPinGrid(painter, pOut, 1.0, outConn, pinColor);
 		}
 		else
 		{
@@ -269,6 +297,8 @@ void BlueprintNodePainter::paint(QPainter *painter, QtNodes::NodeGraphicsObject 
 			const bool isExec = (dataType.id == QStringLiteral("core.exec"));
 			if (isExec)
 				drawExecArrow(painter, p, reactionScale, connected, pinColor);
+			else if (Core::isArrayTypeId(dataType.id))
+				drawArrayPinGrid(painter, p, reactionScale, connected, pinColor);
 			else
 				drawDataPinCircle(painter, p, reactionScale, connected, pinColor);
 
