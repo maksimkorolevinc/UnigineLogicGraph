@@ -82,6 +82,7 @@ public:
 	QtNodes::NodeId insertRerouteOnConnection(QtNodes::ConnectionId const &cid, const QPointF &scenePos);
 	void setNodeProperty(QtNodes::NodeId nodeId, const QString &key, const QJsonValue &val);
 	void setPinDefaultValue(QtNodes::NodeId nodeId, const QString &pinId, const QJsonValue &val);
+	void removeSwitchCaseAt(QtNodes::NodeId nodeId, int caseIndex);
 
 	quint64 addCommentBox(
 		const QString &title,
@@ -101,6 +102,10 @@ public:
 	QString addVariable(Core::VariableDecl decl);
 	bool updateVariable(const QString &varId, const Core::VariableDecl &updated);
 	bool removeVariable(const QString &varId);
+
+	QString addEventDispatcher(Core::EventDispatcherDecl decl);
+	bool updateEventDispatcher(const QString &dispatcherId, const Core::EventDispatcherDecl &updated);
+	bool removeEventDispatcher(const QString &dispatcherId);
 
 	void setClassSettings(
 		const QString &className,
@@ -129,12 +134,14 @@ public:
 
 Q_SIGNALS:
 	void variablesChanged();
+	void eventDispatchersChanged();
 	void graphsChanged();
 	void activeGraphChanged(const QString &graphId);
 	void commentsChanged();
 	void commentBoxUpdated(quint64 commentId);
 	void documentMetaChanged();
 	void catalogReloaded();
+	void aboutToRebuildNodePorts(QtNodes::NodeId nodeId);
 
 private:
 	int findPortIndex(QtNodes::NodeId nodeId, QtNodes::PortType portType, const QString &pinId) const;

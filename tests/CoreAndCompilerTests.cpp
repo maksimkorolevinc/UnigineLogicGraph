@@ -621,6 +621,262 @@ void testLegacyV1Migration()
 	LG_CHECK(res.generatedCode.contains(QStringLiteral("public partial class LegacyMathV1 : Component")));
 }
 
+QString testPhase3BFlowTimersAndEvents()
+{
+	TypeRegistry types = TypeRegistry::createDefault();
+	const TypeDescriptor *keyTd = types.findType(QStringLiteral("unigine.input_key"));
+	LG_CHECK(keyTd != nullptr);
+	LG_CHECK(keyTd->enumValues.contains(QStringLiteral("SPACE")));
+	LG_CHECK(keyTd->enumValues.contains(QStringLiteral("W")));
+
+	// Verify enumValues survive saveToJson -> loadFromJson round-trip
+	TypeRegistry reloadedTypes;
+	QString err;
+	LG_CHECK(reloadedTypes.loadFromJson(types.saveToJson(), &err));
+	const TypeDescriptor *reloadedKeyTd = reloadedTypes.findType(QStringLiteral("unigine.input_key"));
+	LG_CHECK(reloadedKeyTd != nullptr && reloadedKeyTd->enumValues.contains(QStringLiteral("SPACE")));
+
+	NodeCatalog catalog;
+	registerCoreNodes(catalog);
+
+	BlueprintDocument doc;
+	doc.className = QStringLiteral("Phase3BVerifyComponent");
+	doc.variables = {
+		{QStringLiteral("v_state"), QStringLiteral("stateInt"), QStringLiteral("core.int"), 10, true, QStringLiteral("State"), QString()},
+		{QStringLiteral("v_mode"), QStringLiteral("modeStr"), QStringLiteral("core.string"), QStringLiteral("start"), true, QStringLiteral("State"), QString()},
+		{QStringLiteral("v_key"), QStringLiteral("activeKey"), QStringLiteral("unigine.input_key"), QStringLiteral("W"), true, QStringLiteral("Input"), QString()},
+		{QStringLiteral("v_flag"), QStringLiteral("runDelayed"), QStringLiteral("core.bool"), true, true, QStringLiteral("Flow"), QString()}
+	};
+	doc.eventDispatchers = {
+		EventDispatcherDecl{
+			QStringLiteral("disp_hit"),
+			QStringLiteral("OnPhaseEvent"),
+			{
+				FunctionParam{QStringLiteral("p_amt"), QStringLiteral("amount"), QStringLiteral("core.int"), 1},
+				FunctionParam{QStringLiteral("p_lbl"), QStringLiteral("label"), QStringLiteral("core.string"), QStringLiteral("ok")}
+			}
+		}
+	};
+
+	FunctionGraph &g = doc.eventGraph();
+	const quint64 nInit = g.addNode(QStringLiteral("core.event.init"));
+	const quint64 nSeq = g.addNode(QStringLiteral("core.flow.sequence"), {}, {{QStringLiteral("pinCount"), 3}});
+	LG_CHECK(doc.resolveNodePins(*g.findNode(nSeq), catalog, &g).size() == 4); // 1 exec in + 3 exec out
+
+	// Branch 0: Switch on Int (10, 20) -> common merge node
+	const quint64 nGetInt = g.addNode(QStringLiteral("core.var.get"), {}, {{QStringLiteral("variableId"), QStringLiteral("v_state")}});
+	const quint64 nSwInt = g.addNode(QStringLiteral("core.flow.switch_int"), {}, {{QStringLiteral("cases"), QJsonArray{10, 20}}});
+	const quint64 nLogSw10 = g.addNode(QStringLiteral("unigine.debug.log_message"));
+	if (auto *n = g.findNode(nLogSw10))
+		n->pinDefaultValues.insert(QStringLiteral("message"), QStringLiteral("Case10"));
+	const quint64 nLogSw20 = g.addNode(QStringLiteral("unigine.debug.log_message"));
+	if (auto *n = g.findNode(nLogSw20))
+		n->pinDefaultValues.insert(QStringLiteral("message"), QStringLiteral("Case20"));
+	const quint64 nLogSwDef = g.addNode(QStringLiteral("unigine.debug.log_message"));
+	if (auto *n = g.findNode(nLogSwDef))
+		n->pinDefaultValues.insert(QStringLiteral("message"), QStringLiteral("CaseDef"));
+	const quint64 nLogSwMerge = g.addNode(QStringLiteral("unigine.debug.log_message"));
+	if (auto *n = g.findNode(nLogSwMerge))
+		n->pinDefaultValues.insert(QStringLiteral("message"), QStringLiteral("AfterSwitchInt"));
+
+	// Branch 1: Switch on String (case-insensitive) -> Switch on Enum -> Bind Dispatcher -> Call Dispatcher
+	const quint64 nGetStr = g.addNode(QStringLiteral("core.var.get"), {}, {{QStringLiteral("variableId"), QStringLiteral("v_mode")}});
+	const quint64 nSwStr = g.addNode(QStringLiteral("core.flow.switch_string"), {}, {
+		{QStringLiteral("cases"), QJsonArray{QStringLiteral("Start"), QStringLiteral("Stop")}},
+		{QStringLiteral("caseSensitive"), false}
+	});
+	const quint64 nGetKey = g.addNode(QStringLiteral("core.var.get"), {}, {{QStringLiteral("variableId"), QStringLiteral("v_key")}});
+	const quint64 nSwEnum = g.addNode(QStringLiteral("core.flow.switch_enum"), {}, {
+		{QStringLiteral("enumTypeId"), QStringLiteral("unigine.input_key")},
+		{QStringLiteral("cases"), QJsonArray{QStringLiteral("W"), QStringLiteral("SPACE")}}
+	});
+	const quint64 nBindDisp = g.addNode(QStringLiteral("core.event.bind_dispatcher"), {}, {{QStringLiteral("dispatcherId"), QStringLiteral("disp_hit")}});
+	const quint64 nLogDisp = g.addNode(QStringLiteral("unigine.debug.log_message"));
+	const quint64 nCallDisp = g.addNode(QStringLiteral("core.event.call_dispatcher"), {}, {{QStringLiteral("dispatcherId"), QStringLiteral("disp_hit")}});
+	if (auto *n = g.findNode(nCallDisp))
+	{
+		n->pinDefaultValues.insert(QStringLiteral("p_amt"), 42);
+		n->pinDefaultValues.insert(QStringLiteral("p_lbl"), QStringLiteral("Ping"));
+	}
+
+	// Branch 2: Branch -> True: Delay(0.25) -> SyncAfterDelayLog (should NOT sync-merge with False because Delay is latent!), False -> LogAfterBranch -> SendEventToNode -> Unbind
+	const quint64 nGetFlag = g.addNode(QStringLiteral("core.var.get"), {}, {{QStringLiteral("variableId"), QStringLiteral("v_flag")}});
+	const quint64 nBranch = g.addNode(QStringLiteral("core.flow.branch"));
+	const quint64 nDelay = g.addNode(QStringLiteral("core.time.delay"));
+	if (auto *n = g.findNode(nDelay))
+		n->pinDefaultValues.insert(QStringLiteral("duration"), 0.25);
+	const quint64 nRetrig = g.addNode(QStringLiteral("core.time.retriggerable_delay"));
+	const quint64 nAfterShared = g.addNode(QStringLiteral("unigine.debug.log_message"));
+	if (auto *n = g.findNode(nAfterShared))
+		n->pinDefaultValues.insert(QStringLiteral("message"), QStringLiteral("BranchOrDelayedEnd"));
+
+	const quint64 nSetTimer = g.addNode(QStringLiteral("core.time.set_timer"));
+	if (auto *n = g.findNode(nSetTimer))
+	{
+		n->pinDefaultValues.insert(QStringLiteral("name"), QStringLiteral("Heartbeat"));
+		n->pinDefaultValues.insert(QStringLiteral("interval"), 0.5);
+		n->pinDefaultValues.insert(QStringLiteral("looping"), true);
+	}
+	const quint64 nLogTick = g.addNode(QStringLiteral("unigine.debug.log_message"));
+	if (auto *n = g.findNode(nLogTick))
+		n->pinDefaultValues.insert(QStringLiteral("message"), QStringLiteral("TimerTick"));
+	const quint64 nIsTimer = g.addNode(QStringLiteral("core.time.is_timer_active"));
+	if (auto *n = g.findNode(nIsTimer))
+		n->pinDefaultValues.insert(QStringLiteral("name"), QStringLiteral("Heartbeat"));
+	const quint64 nLogActive = g.addNode(QStringLiteral("unigine.debug.log_message"));
+	const quint64 nClearTimer = g.addNode(QStringLiteral("core.time.clear_timer"));
+	if (auto *n = g.findNode(nClearTimer))
+		n->pinDefaultValues.insert(QStringLiteral("name"), QStringLiteral("Heartbeat"));
+	const quint64 nSendNode = g.addNode(QStringLiteral("core.event.send_to_node"));
+	if (auto *n = g.findNode(nSendNode))
+		n->pinDefaultValues.insert(QStringLiteral("eventName"), QStringLiteral("OnRemotePing"));
+
+	// Public custom event entry
+	const quint64 nCustomEv = g.addNode(QStringLiteral("core.event.custom"), {}, {
+		{QStringLiteral("methodName"), QStringLiteral("OnRemotePing")},
+		{QStringLiteral("accessModifier"), QStringLiteral("public")}
+	});
+	const quint64 nLogPing = g.addNode(QStringLiteral("unigine.debug.log_message"));
+	if (auto *n = g.findNode(nLogPing))
+		n->pinDefaultValues.insert(QStringLiteral("message"), QStringLiteral("RemotePingReceived"));
+
+	g.addWire(nInit, QStringLiteral("exec"), nSeq, QStringLiteral("exec"));
+	g.addWire(nSeq, QStringLiteral("then_0"), nSwInt, QStringLiteral("exec"));
+	g.addWire(nGetInt, QStringLiteral("value"), nSwInt, QStringLiteral("selection"));
+	g.addWire(nSwInt, QStringLiteral("case_0"), nLogSw10, QStringLiteral("exec"));
+	g.addWire(nSwInt, QStringLiteral("case_1"), nLogSw20, QStringLiteral("exec"));
+	g.addWire(nSwInt, QStringLiteral("default"), nLogSwDef, QStringLiteral("exec"));
+	g.addWire(nLogSw10, QStringLiteral("exec"), nLogSwMerge, QStringLiteral("exec"));
+	g.addWire(nLogSw20, QStringLiteral("exec"), nLogSwMerge, QStringLiteral("exec"));
+	g.addWire(nLogSwDef, QStringLiteral("exec"), nLogSwMerge, QStringLiteral("exec"));
+
+	g.addWire(nSeq, QStringLiteral("then_1"), nSwStr, QStringLiteral("exec"));
+	g.addWire(nGetStr, QStringLiteral("value"), nSwStr, QStringLiteral("selection"));
+	g.addWire(nSwStr, QStringLiteral("case_0"), nSwEnum, QStringLiteral("exec"));
+	g.addWire(nGetKey, QStringLiteral("value"), nSwEnum, QStringLiteral("selection"));
+	g.addWire(nSwEnum, QStringLiteral("case_0"), nBindDisp, QStringLiteral("exec"));
+	g.addWire(nBindDisp, QStringLiteral("on_event"), nLogDisp, QStringLiteral("exec"));
+	g.addWire(nBindDisp, QStringLiteral("p_lbl"), nLogDisp, QStringLiteral("message"));
+	g.addWire(nBindDisp, QStringLiteral("exec"), nCallDisp, QStringLiteral("exec"));
+
+	g.addWire(nSeq, QStringLiteral("then_2"), nBranch, QStringLiteral("exec"));
+	g.addWire(nGetFlag, QStringLiteral("value"), nBranch, QStringLiteral("condition"));
+	g.addWire(nBranch, QStringLiteral("true"), nDelay, QStringLiteral("exec"));
+	g.addWire(nDelay, QStringLiteral("completed"), nRetrig, QStringLiteral("exec"));
+	g.addWire(nRetrig, QStringLiteral("completed"), nAfterShared, QStringLiteral("exec"));
+	g.addWire(nBranch, QStringLiteral("false"), nSetTimer, QStringLiteral("exec"));
+	g.addWire(nSetTimer, QStringLiteral("on_tick"), nLogTick, QStringLiteral("exec"));
+	g.addWire(nSetTimer, QStringLiteral("exec"), nLogActive, QStringLiteral("exec"));
+	g.addWire(nIsTimer, QStringLiteral("active"), nLogActive, QStringLiteral("message"));
+	g.addWire(nLogActive, QStringLiteral("exec"), nClearTimer, QStringLiteral("exec"));
+	g.addWire(nClearTimer, QStringLiteral("exec"), nSendNode, QStringLiteral("exec"));
+	g.addWire(nSendNode, QStringLiteral("exec"), nAfterShared, QStringLiteral("exec"));
+	g.addWire(nCustomEv, QStringLiteral("exec"), nLogPing, QStringLiteral("exec"));
+	g.addWire(nLogPing, QStringLiteral("exec"), nBindDisp, QStringLiteral("unbind"));
+
+	// Round-trip document with eventDispatchers
+	const auto parsed = BlueprintDocument::fromJson(doc.toJson(), &err);
+	LG_CHECK(parsed.has_value());
+	LG_CHECK(parsed->eventDispatchers.size() == 1);
+	LG_CHECK(parsed->eventDispatchers[0].params.size() == 2);
+
+	const CSharpComponentBackend backend;
+	const CompileResult res = backend.compile(*parsed, types, catalog);
+	if (!res.ok)
+	{
+		for (const CompileDiagnostic &d : res.diagnostics)
+			std::cerr << "Phase3B CompileDiagnostic: " << d.message.toStdString() << "\n";
+	}
+	LG_CHECK(res.ok);
+	LG_CHECK(res.generatedCode.contains(QStringLiteral("public event Action<int, string> OnPhaseEvent;")));
+	LG_CHECK(res.generatedCode.contains(QStringLiteral("switch (stateInt)")));
+	LG_CHECK(res.generatedCode.contains(QStringLiteral("ToLowerInvariant()")));
+	LG_CHECK(res.generatedCode.contains(QStringLiteral("case Input.KEY.W:")));
+	LG_CHECK(res.generatedCode.count(QStringLiteral("AfterSwitchInt")) == 1);
+	LG_CHECK(res.generatedCode.contains(QStringLiteral("private void Update()")));
+	LG_CHECK(res.generatedCode.contains(QStringLiteral("_TickTimers();")));
+	LG_CHECK(res.generatedCode.contains(QStringLiteral("private void Shutdown()")));
+	LG_CHECK(res.generatedCode.contains(QStringLiteral("_UnbindAllEvents();")));
+	LG_CHECK(res.generatedCode.contains(QStringLiteral("public void OnRemotePing()")));
+	LG_CHECK(res.generatedCode.contains(QStringLiteral("_SendNodeEvent(")));
+	LG_CHECK(res.generatedCode.contains(QStringLiteral("OnPhaseEvent?.Invoke(42, \"Ping\")")));
+	LG_CHECK(res.generatedCode.count(QStringLiteral("BranchOrDelayedEnd")) == 2);
+	LG_CHECK(res.generatedCode.contains(QStringLiteral("OnPhaseEvent -= _evHandler_")));
+
+	// Verify external declarative event_bind node + injecting into user-defined Update()/Shutdown()
+	NodeCatalog extCatalog = catalog;
+	const QJsonObject extPatch = QJsonDocument::fromJson(R"json({
+		"nodes": [
+			{
+				"id": "ext.test.bind_ping",
+				"title": "Bind External Ping",
+				"category": "Test",
+				"headerColorHex": "#8C3E3E",
+				"isPure": false,
+				"pins": [
+					{"id": "exec", "displayName": "Bind", "direction": "in", "kind": "exec", "typeId": "core.exec"},
+					{"id": "unbind", "displayName": "Unbind", "direction": "in", "kind": "exec", "typeId": "core.exec"},
+					{"id": "target", "displayName": "Target", "direction": "in", "kind": "data", "typeId": "unigine.component"},
+					{"id": "exec", "displayName": "Exec", "direction": "out", "kind": "exec", "typeId": "core.exec"},
+					{"id": "on_event", "displayName": "On Event", "direction": "out", "kind": "exec", "typeId": "core.exec"},
+					{"id": "arg0", "displayName": "Value", "direction": "out", "kind": "data", "typeId": "core.float"}
+				],
+				"binding": {"kind": "event_bind", "templateText": "OnExternalPing"}
+			}
+		]
+	})json").object();
+	LG_CHECK(extCatalog.loadFromJson(extPatch, &err));
+
+	BlueprintDocument injDoc;
+	injDoc.className = QStringLiteral("Phase3BInjectedComponent");
+	FunctionGraph &ig = injDoc.eventGraph();
+	const quint64 iInit = ig.addNode(QStringLiteral("core.event.init"));
+	const quint64 iUpd = ig.addNode(QStringLiteral("core.event.update"));
+	const quint64 iSd = ig.addNode(QStringLiteral("core.event.shutdown"));
+	const quint64 iDelay = ig.addNode(QStringLiteral("core.time.delay"));
+	const quint64 iBind = ig.addNode(QStringLiteral("ext.test.bind_ping"));
+	const quint64 iLogVal = ig.addNode(QStringLiteral("unigine.debug.log_message"));
+	ig.addWire(iInit, QStringLiteral("exec"), iBind, QStringLiteral("exec"));
+	ig.addWire(iBind, QStringLiteral("exec"), iDelay, QStringLiteral("exec"));
+	ig.addWire(iBind, QStringLiteral("on_event"), iLogVal, QStringLiteral("exec"));
+	ig.addWire(iBind, QStringLiteral("arg0"), iLogVal, QStringLiteral("message"));
+	Q_UNUSED(iUpd);
+	Q_UNUSED(iSd);
+
+	const CompileResult injRes = backend.compile(injDoc, types, extCatalog);
+	LG_CHECK(injRes.ok);
+	LG_CHECK(injRes.generatedCode.count(QStringLiteral("private void Update()")) == 1);
+	LG_CHECK(injRes.generatedCode.count(QStringLiteral("private void Shutdown()")) == 1);
+	LG_CHECK(injRes.generatedCode.contains(QStringLiteral("_TickTimers();")));
+	LG_CHECK(injRes.generatedCode.contains(QStringLiteral("_UnbindAllEvents();")));
+	LG_CHECK(injRes.generatedCode.contains(QStringLiteral(".OnExternalPing += ")));
+
+	// Negative test: value Return inside Delay callback must emit an error diagnostic
+	BlueprintDocument badDoc;
+	badDoc.className = QStringLiteral("BadCallbackReturn");
+	FunctionGraph badFn;
+	badFn.id = QStringLiteral("fn_bad");
+	badFn.name = QStringLiteral("TryDelayedReturn");
+	badFn.isEventGraph = false;
+	badFn.isPure = false;
+	badFn.outputs = {FunctionParam{QStringLiteral("out_v"), QStringLiteral("val"), QStringLiteral("core.int"), 0}};
+	const quint64 bEntry = badFn.addNode(QStringLiteral("core.func.entry"));
+	const quint64 bDelay = badFn.addNode(QStringLiteral("core.time.delay"));
+	const quint64 bRet = badFn.addNode(QStringLiteral("core.func.return"));
+	badFn.addWire(bEntry, QStringLiteral("exec"), bDelay, QStringLiteral("exec"));
+	badFn.addWire(bDelay, QStringLiteral("completed"), bRet, QStringLiteral("exec"));
+	badDoc.graphs.push_back(std::move(badFn));
+
+	const CompileResult badRes = backend.compile(badDoc, types, catalog);
+	LG_CHECK(!badRes.ok);
+	const bool hasCbReturnErr = std::any_of(badRes.diagnostics.begin(), badRes.diagnostics.end(), [](const CompileDiagnostic &d) {
+		return d.severity == DiagnosticSeverity::Error && d.message.contains(QStringLiteral("callback"), Qt::CaseInsensitive);
+	});
+	LG_CHECK(hasCbReturnErr);
+
+	return res.generatedCode;
+}
+
 } // namespace
 
 int main(int argc, char *argv[])
@@ -631,6 +887,7 @@ int main(int argc, char *argv[])
 	QString emitFuncPath;
 	QString projectCatalogPath;
 	QString emitProjPath;
+	QString emitPhase3bPath;
 	for (int i = 1; i + 1 < argc; ++i)
 	{
 		const QString arg = QString::fromLocal8Bit(argv[i]);
@@ -646,6 +903,8 @@ int main(int argc, char *argv[])
 			projectCatalogPath = QString::fromLocal8Bit(argv[i + 1]);
 		else if (arg == QStringLiteral("--emit-proj-cs"))
 			emitProjPath = QString::fromLocal8Bit(argv[i + 1]);
+		else if (arg == QStringLiteral("--emit-phase3b-cs"))
+			emitPhase3bPath = QString::fromLocal8Bit(argv[i + 1]);
 	}
 
 	auto writeTextFile = [](const QString &path, const QString &text) -> bool {
@@ -680,8 +939,11 @@ int main(int argc, char *argv[])
 
 		testRerouteAndCommentBoxes();
 		testLegacyV1Migration();
+		const QString phase3bCs = testPhase3BFlowTimersAndEvents();
+		if (!emitPhase3bPath.isEmpty() && !writeTextFile(emitPhase3bPath, phase3bCs))
+			return 2;
 
-		int passed = 8;
+		int passed = 9;
 		if (!catalogPath.isEmpty())
 		{
 			const QString apiCs = testApiCatalogLoadAndCompile(catalogPath);

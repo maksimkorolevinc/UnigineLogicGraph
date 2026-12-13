@@ -3,6 +3,7 @@
 #include <QJsonObject>
 #include <QJsonValue>
 #include <QString>
+#include <QStringList>
 
 #include <unordered_map>
 #include <vector>
@@ -23,6 +24,7 @@ struct TypeDescriptor
 	bool isExec = false;
 	bool isWildcard = false;
 	QString valueEditorKind;
+	QStringList enumValues;
 };
 
 struct CoercionRule

@@ -420,6 +420,8 @@ QJsonObject TypeRegistry::saveToJson() const
 			obj[QStringLiteral("isWildcard")] = true;
 		if (!td->valueEditorKind.isEmpty())
 			obj[QStringLiteral("valueEditorKind")] = td->valueEditorKind;
+		if (!td->enumValues.isEmpty())
+			obj[QStringLiteral("enumValues")] = QJsonArray::fromStringList(td->enumValues);
 		typesArr.append(obj);
 	}
 
@@ -470,6 +472,13 @@ bool TypeRegistry::loadFromJson(const QJsonObject &root, QString *errorOut)
 			td.isExec = obj.value(QStringLiteral("isExec")).toBool(false);
 			td.isWildcard = obj.value(QStringLiteral("isWildcard")).toBool(false);
 			td.valueEditorKind = obj.value(QStringLiteral("valueEditorKind")).toString();
+			const QJsonArray enumArr = obj.value(QStringLiteral("enumValues")).toArray();
+			for (const QJsonValue &ev : enumArr)
+			{
+				const QString s = ev.toString().trimmed();
+				if (!s.isEmpty())
+					td.enumValues.push_back(s);
+			}
 			registerType(std::move(td));
 		}
 	}
@@ -679,7 +688,20 @@ TypeRegistry TypeRegistry::createDefault()
 		{},
 		false,
 		false,
-		QStringLiteral("enum")
+		QStringLiteral("enum"),
+		{
+			QStringLiteral("SPACE"), QStringLiteral("W"), QStringLiteral("A"), QStringLiteral("S"), QStringLiteral("D"),
+			QStringLiteral("E"), QStringLiteral("R"), QStringLiteral("F"), QStringLiteral("Q"),
+			QStringLiteral("ESC"), QStringLiteral("RETURN"), QStringLiteral("TAB"), QStringLiteral("BACKSPACE"),
+			QStringLiteral("ANY_SHIFT"), QStringLiteral("ANY_CTRL"), QStringLiteral("ANY_ALT"),
+			QStringLiteral("UP"), QStringLiteral("DOWN"), QStringLiteral("LEFT"), QStringLiteral("RIGHT"),
+			QStringLiteral("DIGIT_0"), QStringLiteral("DIGIT_1"), QStringLiteral("DIGIT_2"), QStringLiteral("DIGIT_3"),
+			QStringLiteral("DIGIT_4"), QStringLiteral("DIGIT_5"), QStringLiteral("DIGIT_6"), QStringLiteral("DIGIT_7"),
+			QStringLiteral("DIGIT_8"), QStringLiteral("DIGIT_9"),
+			QStringLiteral("F1"), QStringLiteral("F2"), QStringLiteral("F3"), QStringLiteral("F4"),
+			QStringLiteral("F5"), QStringLiteral("F6"), QStringLiteral("F7"), QStringLiteral("F8"),
+			QStringLiteral("F9"), QStringLiteral("F10"), QStringLiteral("F11"), QStringLiteral("F12")
+		}
 	});
 
 	reg.registerType({

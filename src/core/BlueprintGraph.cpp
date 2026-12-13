@@ -102,6 +102,42 @@ bool functionParamFromJson(const QJsonObject &obj, FunctionParam &out, QString *
 	return true;
 }
 
+QJsonObject eventDispatcherToJson(const EventDispatcherDecl &d)
+{
+	QJsonObject obj;
+	obj[QStringLiteral("id")] = d.id;
+	obj[QStringLiteral("name")] = d.name;
+	if (!d.params.empty())
+	{
+		QJsonArray arr;
+		for (const FunctionParam &p : d.params)
+			arr.append(functionParamToJson(p));
+		obj[QStringLiteral("params")] = arr;
+	}
+	return obj;
+}
+
+bool eventDispatcherFromJson(const QJsonObject &obj, EventDispatcherDecl &out, QString *errorOut)
+{
+	out.id = obj.value(QStringLiteral("id")).toString();
+	out.name = obj.value(QStringLiteral("name")).toString();
+	if (out.id.isEmpty() || out.name.isEmpty())
+	{
+		if (errorOut)
+			*errorOut = QStringLiteral("Event dispatcher declaration missing 'id' or 'name'");
+		return false;
+	}
+	const QJsonArray paramsArr = obj.value(QStringLiteral("params")).toArray();
+	for (const QJsonValue &pv : paramsArr)
+	{
+		FunctionParam p;
+		if (!functionParamFromJson(pv.toObject(), p, errorOut))
+			return false;
+		out.params.push_back(std::move(p));
+	}
+	return true;
+}
+
 } // namespace
 
 quint64 FunctionGraph::nextId()
@@ -421,6 +457,18 @@ const VariableDecl *BlueprintDocument::findVariable(const QString &varIdOrName) 
 	return nullptr;
 }
 
+const EventDispatcherDecl *BlueprintDocument::findEventDispatcher(const QString &idOrName) const
+{
+	if (idOrName.isEmpty())
+		return nullptr;
+	for (const EventDispatcherDecl &d : eventDispatchers)
+	{
+		if (d.id == idOrName || d.name == idOrName)
+			return &d;
+	}
+	return nullptr;
+}
+
 FunctionGraph &BlueprintDocument::eventGraph()
 {
 	if (graphs.empty())
@@ -524,6 +572,91 @@ std::vector<PinDescriptor> BlueprintDocument::resolveNodePins(
 		resolved.push_back(PinDescriptor::dataIn(QStringLiteral("in"), QString(), resolvedType));
 		resolved.push_back(PinDescriptor::dataOut(QStringLiteral("out"), QString(), resolvedType));
 	}
+	else if (node.descriptorId == QStringLiteral("core.flow.sequence"))
+	{
+		const int pinCount = std::clamp(node.properties.value(QStringLiteral("pinCount")).toInt(2), 2, 32);
+		resolved.clear();
+		resolved.push_back(PinDescriptor::execIn());
+		for (int i = 0; i < pinCount; ++i)
+		{
+			resolved.push_back(PinDescriptor::execOut(
+				QStringLiteral("then_%1").arg(i),
+				QStringLiteral("Then %1").arg(i)));
+		}
+	}
+	else if (node.descriptorId == QStringLiteral("core.flow.switch_int"))
+	{
+		resolved.clear();
+		resolved.push_back(PinDescriptor::execIn());
+		resolved.push_back(PinDescriptor::dataIn(QStringLiteral("selection"), QStringLiteral("Selection"), QStringLiteral("core.int"), 0));
+		resolved.push_back(PinDescriptor::execOut(QStringLiteral("default"), QStringLiteral("Default")));
+		const QJsonArray cases = node.properties.value(QStringLiteral("cases")).toArray();
+		for (int i = 0; i < cases.size(); ++i)
+		{
+			const int val = cases[i].toInt(0);
+			resolved.push_back(PinDescriptor::execOut(
+				QStringLiteral("case_%1").arg(i),
+				QString::number(val)));
+		}
+	}
+	else if (node.descriptorId == QStringLiteral("core.flow.switch_string"))
+	{
+		resolved.clear();
+		resolved.push_back(PinDescriptor::execIn());
+		resolved.push_back(PinDescriptor::dataIn(QStringLiteral("selection"), QStringLiteral("Selection"), QStringLiteral("core.string"), QString()));
+		resolved.push_back(PinDescriptor::execOut(QStringLiteral("default"), QStringLiteral("Default")));
+		const QJsonArray cases = node.properties.value(QStringLiteral("cases")).toArray();
+		for (int i = 0; i < cases.size(); ++i)
+		{
+			const QString label = cases[i].toString();
+			resolved.push_back(PinDescriptor::execOut(
+				QStringLiteral("case_%1").arg(i),
+				label.isEmpty() ? QStringLiteral("\"\"") : label));
+		}
+	}
+	else if (node.descriptorId == QStringLiteral("core.flow.switch_enum"))
+	{
+		resolved.clear();
+		const QString enumTypeId = node.properties.value(QStringLiteral("enumTypeId")).toString();
+		const QString resolvedEnumType = enumTypeId.isEmpty() ? QStringLiteral("core.any") : enumTypeId;
+		resolved.push_back(PinDescriptor::execIn());
+		resolved.push_back(PinDescriptor::dataIn(QStringLiteral("selection"), QStringLiteral("Selection"), resolvedEnumType));
+		resolved.push_back(PinDescriptor::execOut(QStringLiteral("default"), QStringLiteral("Default")));
+		const QJsonArray cases = node.properties.value(QStringLiteral("cases")).toArray();
+		for (int i = 0; i < cases.size(); ++i)
+		{
+			const QString memberName = cases[i].toString();
+			resolved.push_back(PinDescriptor::execOut(
+				QStringLiteral("case_%1").arg(i),
+				memberName.isEmpty() ? QStringLiteral("<Empty>") : memberName));
+		}
+	}
+	else if (node.descriptorId == QStringLiteral("core.event.call_dispatcher"))
+	{
+		resolved.clear();
+		resolved.push_back(PinDescriptor::execIn());
+		resolved.push_back(PinDescriptor::execOut());
+		const QString dispRef = node.properties.value(QStringLiteral("dispatcherId")).toString();
+		if (const EventDispatcherDecl *disp = findEventDispatcher(dispRef))
+		{
+			for (const FunctionParam &p : disp->params)
+				resolved.push_back(PinDescriptor::dataIn(p.id, p.name, p.typeId, p.defaultValue));
+		}
+	}
+	else if (node.descriptorId == QStringLiteral("core.event.bind_dispatcher"))
+	{
+		resolved.clear();
+		resolved.push_back(PinDescriptor::execIn(QStringLiteral("exec"), QStringLiteral("Bind")));
+		resolved.push_back(PinDescriptor::execIn(QStringLiteral("unbind"), QStringLiteral("Unbind")));
+		resolved.push_back(PinDescriptor::execOut(QStringLiteral("exec"), QStringLiteral("Exec")));
+		resolved.push_back(PinDescriptor::execOut(QStringLiteral("on_event"), QStringLiteral("On Event")));
+		const QString dispRef = node.properties.value(QStringLiteral("dispatcherId")).toString();
+		if (const EventDispatcherDecl *disp = findEventDispatcher(dispRef))
+		{
+			for (const FunctionParam &p : disp->params)
+				resolved.push_back(PinDescriptor::dataOut(p.id, p.name, p.typeId));
+		}
+	}
 	else if (node.descriptorId == QStringLiteral("core.func.call"))
 	{
 		resolved.clear();
@@ -562,6 +695,14 @@ QJsonObject BlueprintDocument::toJson() const
 		varsArr.append(variableToJson(v));
 	obj[QStringLiteral("variables")] = varsArr;
 
+	if (!eventDispatchers.empty())
+	{
+		QJsonArray dispArr;
+		for (const EventDispatcherDecl &d : eventDispatchers)
+			dispArr.append(eventDispatcherToJson(d));
+		obj[QStringLiteral("eventDispatchers")] = dispArr;
+	}
+
 	QJsonArray graphsArr;
 	for (const FunctionGraph &g : graphs)
 		graphsArr.append(g.toJson());
@@ -595,6 +736,15 @@ std::optional<BlueprintDocument> BlueprintDocument::fromJson(const QJsonObject &
 		if (!variableFromJson(v.toObject(), decl, errorOut))
 			return std::nullopt;
 		doc.variables.push_back(std::move(decl));
+	}
+
+	const QJsonArray dispArr = json.value(QStringLiteral("eventDispatchers")).toArray();
+	for (const QJsonValue &v : dispArr)
+	{
+		EventDispatcherDecl disp;
+		if (!eventDispatcherFromJson(v.toObject(), disp, errorOut))
+			return std::nullopt;
+		doc.eventDispatchers.push_back(std::move(disp));
 	}
 
 	doc.graphs.clear();

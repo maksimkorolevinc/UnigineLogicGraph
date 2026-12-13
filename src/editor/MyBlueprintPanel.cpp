@@ -20,6 +20,7 @@ namespace
 constexpr int kRoleVarId = Qt::UserRole + 1;
 constexpr int kRoleGraphId = Qt::UserRole + 2;
 constexpr int kRoleIsEventGraph = Qt::UserRole + 3;
+constexpr int kRoleDispatcherId = Qt::UserRole + 4;
 
 QIcon makeTypeDot(const QColor &c)
 {
@@ -87,6 +88,31 @@ QMimeData *DraggableFunctionList::mimeData(const QList<QListWidgetItem *> &items
 	return mime;
 }
 
+DraggableEventList::DraggableEventList(QWidget *parent)
+	: QListWidget(parent)
+{
+	setDragEnabled(true);
+	setDragDropMode(QAbstractItemView::DragOnly);
+	setSelectionMode(QAbstractItemView::SingleSelection);
+}
+
+QStringList DraggableEventList::mimeTypes() const
+{
+	return {QString::fromLatin1(kEventDispatcherMimeFormat)};
+}
+
+QMimeData *DraggableEventList::mimeData(const QList<QListWidgetItem *> &items) const
+{
+	if (items.isEmpty())
+		return nullptr;
+	const QString dispId = items.first()->data(kRoleDispatcherId).toString();
+	if (dispId.isEmpty())
+		return nullptr;
+	auto *mime = new QMimeData();
+	mime->setData(QString::fromLatin1(kEventDispatcherMimeFormat), dispId.toUtf8());
+	return mime;
+}
+
 MyBlueprintPanel::MyBlueprintPanel(BlueprintGraphModel *model, QWidget *parent)
 	: QWidget(parent)
 	, m_model(model)
@@ -141,6 +167,41 @@ MyBlueprintPanel::MyBlueprintPanel(BlueprintGraphModel *model, QWidget *parent)
 	funcLayout->addLayout(funcRow);
 	funcLayout->addWidget(m_funcList, 1);
 
+	// --- Event Dispatchers section ---
+	auto *evContainer = new QWidget(split);
+	auto *evLayout = new QVBoxLayout(evContainer);
+	evLayout->setContentsMargins(0, 4, 0, 4);
+	evLayout->setSpacing(4);
+
+	auto *evRow = new QHBoxLayout();
+	evRow->setContentsMargins(0, 0, 0, 0);
+	evRow->setSpacing(3);
+
+	auto *evTitle = new QLabel(QStringLiteral("Events"), evContainer);
+	evTitle->setProperty("lgRole", QStringLiteral("sectionHeader"));
+
+	auto *addEvBtn = new QToolButton(evContainer);
+	addEvBtn->setText(QStringLiteral("+"));
+	addEvBtn->setToolTip(QStringLiteral("Add Event Dispatcher"));
+	addEvBtn->setAutoRaise(true);
+	addEvBtn->setProperty("lgIconBtn", true);
+	addEvBtn->setFixedSize(20, 20);
+
+	auto *delEvBtn = new QToolButton(evContainer);
+	delEvBtn->setText(QStringLiteral("-"));
+	delEvBtn->setToolTip(QStringLiteral("Remove Selected Event Dispatcher"));
+	delEvBtn->setAutoRaise(true);
+	delEvBtn->setProperty("lgIconBtn", true);
+	delEvBtn->setFixedSize(20, 20);
+
+	evRow->addWidget(evTitle, 1);
+	evRow->addWidget(addEvBtn);
+	evRow->addWidget(delEvBtn);
+
+	m_eventList = new DraggableEventList(evContainer);
+	evLayout->addLayout(evRow);
+	evLayout->addWidget(m_eventList, 1);
+
 	// --- Variables section ---
 	auto *varContainer = new QWidget(split);
 	auto *varLayout = new QVBoxLayout(varContainer);
@@ -177,15 +238,18 @@ MyBlueprintPanel::MyBlueprintPanel(BlueprintGraphModel *model, QWidget *parent)
 	varLayout->addWidget(m_list, 1);
 
 	split->addWidget(funcContainer);
+	split->addWidget(evContainer);
 	split->addWidget(varContainer);
 	split->setStretchFactor(0, 2);
-	split->setStretchFactor(1, 3);
-	split->setSizes({180, 280});
+	split->setStretchFactor(1, 2);
+	split->setStretchFactor(2, 3);
+	split->setSizes({160, 120, 220});
 
 	root->addWidget(split, 1);
 
 	connect(classBtn, &QToolButton::clicked, this, [this]() {
 		m_funcList->clearSelection();
+		m_eventList->clearSelection();
 		m_list->clearSelection();
 		Q_EMIT classSettingsRequested();
 	});
@@ -193,6 +257,11 @@ MyBlueprintPanel::MyBlueprintPanel(BlueprintGraphModel *model, QWidget *parent)
 	connect(delFuncBtn, &QToolButton::clicked, this, &MyBlueprintPanel::onRemoveSelectedFunction);
 	connect(m_funcList, &QListWidget::itemSelectionChanged, this, &MyBlueprintPanel::onFunctionSelectionChanged);
 	connect(m_funcList, &QListWidget::itemDoubleClicked, this, &MyBlueprintPanel::onFunctionItemDoubleClicked);
+
+	connect(addEvBtn, &QToolButton::clicked, this, &MyBlueprintPanel::onAddEventDispatcher);
+	connect(delEvBtn, &QToolButton::clicked, this, &MyBlueprintPanel::onRemoveSelectedEventDispatcher);
+	connect(m_eventList, &QListWidget::itemSelectionChanged, this, &MyBlueprintPanel::onEventSelectionChanged);
+	connect(m_eventList, &QListWidget::itemDoubleClicked, this, &MyBlueprintPanel::onEventItemDoubleClicked);
 
 	connect(addBtn, &QToolButton::clicked, this, &MyBlueprintPanel::onAddVariable);
 	connect(delBtn, &QToolButton::clicked, this, &MyBlueprintPanel::onRemoveSelectedVariable);
@@ -202,6 +271,7 @@ MyBlueprintPanel::MyBlueprintPanel(BlueprintGraphModel *model, QWidget *parent)
 	if (m_model)
 	{
 		connect(m_model, &BlueprintGraphModel::variablesChanged, this, &MyBlueprintPanel::refresh);
+		connect(m_model, &BlueprintGraphModel::eventDispatchersChanged, this, &MyBlueprintPanel::refresh);
 		connect(m_model, &BlueprintGraphModel::graphsChanged, this, &MyBlueprintPanel::refresh);
 		connect(m_model, &BlueprintGraphModel::activeGraphChanged, this, &MyBlueprintPanel::refresh);
 	}
@@ -247,6 +317,29 @@ void MyBlueprintPanel::refresh()
 		}
 	}
 	m_funcList->blockSignals(funcBlocked);
+
+	QString selectedDispId;
+	if (QListWidgetItem *curE = m_eventList->currentItem())
+		selectedDispId = curE->data(kRoleDispatcherId).toString();
+
+	const bool evBlocked = m_eventList->blockSignals(true);
+	m_eventList->clear();
+	if (m_model)
+	{
+		for (const Core::EventDispatcherDecl &d : m_model->document().eventDispatchers)
+		{
+			QString label = d.name;
+			if (!d.params.empty())
+				label += QStringLiteral("  (%1)").arg(d.params.size());
+			auto *item = new QListWidgetItem(makeTypeDot(QColor(184, 76, 76)), label, m_eventList);
+			item->setData(kRoleDispatcherId, d.id);
+			item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsDragEnabled);
+			item->setToolTip(QStringLiteral("Drag onto canvas or double-click to Call / Bind '%1'").arg(d.name));
+			if (d.id == selectedDispId)
+				m_eventList->setCurrentItem(item);
+		}
+	}
+	m_eventList->blockSignals(evBlocked);
 
 	QString selectedId;
 	if (QListWidgetItem *cur = m_list->currentItem())
@@ -325,6 +418,7 @@ void MyBlueprintPanel::onFunctionSelectionChanged()
 	QListWidgetItem *cur = m_funcList->currentItem();
 	if (!cur)
 		return;
+	m_eventList->clearSelection();
 	m_list->clearSelection();
 	if (cur->data(kRoleIsEventGraph).toBool())
 	{
@@ -343,6 +437,58 @@ void MyBlueprintPanel::onFunctionItemDoubleClicked(QListWidgetItem *item)
 	const QString graphId = item->data(kRoleGraphId).toString();
 	if (!graphId.isEmpty())
 		Q_EMIT functionOpenRequested(graphId);
+}
+
+void MyBlueprintPanel::onAddEventDispatcher()
+{
+	if (!m_model)
+		return;
+
+	Core::EventDispatcherDecl decl;
+	decl.name = QStringLiteral("OnCustomDispatcher");
+	const QString newId = m_model->addEventDispatcher(std::move(decl));
+	for (int i = 0; i < m_eventList->count(); ++i)
+	{
+		if (m_eventList->item(i)->data(kRoleDispatcherId).toString() == newId)
+		{
+			m_eventList->setCurrentRow(i);
+			break;
+		}
+	}
+	Q_EMIT eventDispatcherSelected(newId);
+}
+
+void MyBlueprintPanel::onRemoveSelectedEventDispatcher()
+{
+	if (!m_model)
+		return;
+	QListWidgetItem *cur = m_eventList->currentItem();
+	if (!cur)
+		return;
+	const QString dispId = cur->data(kRoleDispatcherId).toString();
+	if (m_model->removeEventDispatcher(dispId))
+		Q_EMIT classSettingsRequested();
+}
+
+void MyBlueprintPanel::onEventSelectionChanged()
+{
+	QListWidgetItem *cur = m_eventList->currentItem();
+	if (!cur)
+		return;
+	m_funcList->clearSelection();
+	m_list->clearSelection();
+	const QString dispId = cur->data(kRoleDispatcherId).toString();
+	if (!dispId.isEmpty())
+		Q_EMIT eventDispatcherSelected(dispId);
+}
+
+void MyBlueprintPanel::onEventItemDoubleClicked(QListWidgetItem *item)
+{
+	if (!item)
+		return;
+	const QString dispId = item->data(kRoleDispatcherId).toString();
+	if (!dispId.isEmpty())
+		Q_EMIT eventDispatcherDoubleClicked(dispId);
 }
 
 void MyBlueprintPanel::onAddVariable()
@@ -386,6 +532,7 @@ void MyBlueprintPanel::onSelectionChanged()
 	if (!cur)
 		return;
 	m_funcList->clearSelection();
+	m_eventList->clearSelection();
 	const QString varId = cur->data(kRoleVarId).toString();
 	if (!varId.isEmpty())
 		Q_EMIT variableSelected(varId);

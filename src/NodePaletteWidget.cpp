@@ -337,7 +337,9 @@ void NodePaletteWidget::populateNodes()
 			desc->id == QStringLiteral("core.var.set") ||
 			desc->id == QStringLiteral("core.func.entry") ||
 			desc->id == QStringLiteral("core.func.call") ||
-			desc->id == QStringLiteral("core.func.return"))
+			desc->id == QStringLiteral("core.func.return") ||
+			desc->id == QStringLiteral("core.event.call_dispatcher") ||
+			desc->id == QStringLiteral("core.event.bind_dispatcher"))
 		{
 			continue;
 		}
@@ -362,6 +364,7 @@ void NodePaletteWidget::populateNodes()
 		top->setExpanded(
 			name == QStringLiteral("Events") ||
 			name == QStringLiteral("Flow Control") ||
+			name == QStringLiteral("Time") ||
 			name == QStringLiteral("Math") ||
 			name == QStringLiteral("Logic"));
 	}

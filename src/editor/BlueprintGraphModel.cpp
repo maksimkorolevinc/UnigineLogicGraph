@@ -424,10 +424,36 @@ void BlueprintGraphModel::addConnection(QtNodes::ConnectionId const connectionId
 		}
 	}
 
+	bool rebuiltSwitchPorts = false;
+	if (Core::NodeInstance *inNode = activeGraph().findNode(toCoreId(connectionId.inNodeId));
+		inNode && inNode->descriptorId == QStringLiteral("core.flow.switch_enum") &&
+		inPin->id == QStringLiteral("selection"))
+	{
+		const Core::TypeDescriptor *outTd = m_types.findType(outPin->typeId);
+		if (outTd && outTd->valueEditorKind == QStringLiteral("enum") &&
+			inNode->properties.value(QStringLiteral("enumTypeId")).toString().isEmpty())
+		{
+			inNode->properties[QStringLiteral("enumTypeId")] = outPin->typeId;
+			QJsonArray seedCases;
+			for (int i = 0; i < outTd->enumValues.size() && i < 8; ++i)
+				seedCases.append(outTd->enumValues[i]);
+			inNode->properties[QStringLiteral("cases")] = seedCases;
+			rebuiltSwitchPorts = true;
+		}
+	}
+
 	Q_EMIT connectionCreated(connectionId);
 	if (specializeOutReroute)
 		Q_EMIT nodeUpdated(connectionId.outNodeId);
 	Q_EMIT nodeUpdated(connectionId.inNodeId);
+	if (rebuiltSwitchPorts)
+	{
+		m_nodeSizes.clear();
+		m_validationStates.clear();
+		Q_EMIT aboutToRebuildNodePorts(connectionId.inNodeId);
+		Q_EMIT modelReset();
+		reapplyActiveGraphDiagnostics();
+	}
 	Q_UNUSED(specializeInReroute);
 }
 
@@ -515,6 +541,25 @@ QString BlueprintGraphModel::nodeCaption(QtNodes::NodeId nodeId) const
 		const QString m = node->properties.value(QStringLiteral("methodName")).toString();
 		if (!m.isEmpty())
 			return QStringLiteral("Event ") + m;
+	}
+
+	if (node->descriptorId == QStringLiteral("core.event.call_dispatcher") ||
+		node->descriptorId == QStringLiteral("core.event.bind_dispatcher"))
+	{
+		const QString dispRef = node->properties.value(QStringLiteral("dispatcherId")).toString();
+		const Core::EventDispatcherDecl *disp = m_doc.findEventDispatcher(dispRef);
+		const QString prefix = (node->descriptorId == QStringLiteral("core.event.call_dispatcher"))
+			? QStringLiteral("Call ")
+			: QStringLiteral("Bind ");
+		return disp ? (prefix + disp->name) : (prefix + QStringLiteral("<Unbound>"));
+	}
+
+	if (node->descriptorId == QStringLiteral("core.flow.switch_enum"))
+	{
+		const QString enumTypeId = node->properties.value(QStringLiteral("enumTypeId")).toString();
+		if (const Core::TypeDescriptor *td = m_types.findType(enumTypeId))
+			return QStringLiteral("Switch on %1").arg(td->displayName);
+		return QStringLiteral("Switch on Enum");
 	}
 
 	if (node->descriptorId == QStringLiteral("core.logic.compare_float"))
@@ -823,19 +868,101 @@ void BlueprintGraphModel::setNodeProperty(QtNodes::NodeId nodeId, const QString 
 	if (!node)
 		return;
 
-	const bool isVarChange = (key == QStringLiteral("variableId"));
-	std::unordered_set<QtNodes::ConnectionId> oldConns;
-	if (isVarChange)
-		oldConns = allConnectionIds(nodeId);
+	struct PinSig
+	{
+		QString id;
+		QString displayName;
+		QString typeId;
+		Core::PinKind kind;
+		bool operator==(const PinSig &o) const
+		{
+			return id == o.id && displayName == o.displayName && typeId == o.typeId && kind == o.kind;
+		}
+	};
+	auto snapshot = [this, nodeId](QtNodes::PortType pt) {
+		std::vector<PinSig> out;
+		for (const Core::PinDescriptor &p : resolvedPins(nodeId, pt))
+			out.push_back({p.id, p.displayName, p.typeId, p.kind});
+		return out;
+	};
+	const auto oldIn = snapshot(QtNodes::PortType::In);
+	const auto oldOut = snapshot(QtNodes::PortType::Out);
 
+	const bool isVarChange = (key == QStringLiteral("variableId"));
 	if (isVarChange)
 	{
+		const auto oldConns = allConnectionIds(nodeId);
 		for (const auto &cid : oldConns)
 			deleteConnection(cid);
 	}
 
 	node->properties[key] = val;
+	if (node->descriptorId == QStringLiteral("core.flow.switch_enum") && key == QStringLiteral("enumTypeId"))
+	{
+		const Core::TypeDescriptor *td = m_types.findType(val.toString());
+		QJsonArray seedCases;
+		if (td)
+		{
+			for (int i = 0; i < td->enumValues.size() && i < 8; ++i)
+				seedCases.append(td->enumValues[i]);
+		}
+		node->properties[QStringLiteral("cases")] = seedCases;
+	}
+
+	const auto newIn = snapshot(QtNodes::PortType::In);
+	const auto newOut = snapshot(QtNodes::PortType::Out);
+	if (newIn != oldIn || newOut != oldOut)
+	{
+		pruneInvalidWiresInGraph(activeGraph());
+		m_nodeSizes.clear();
+		m_validationStates.clear();
+		Q_EMIT aboutToRebuildNodePorts(nodeId);
+		Q_EMIT modelReset();
+		reapplyActiveGraphDiagnostics();
+		return;
+	}
+
 	Q_EMIT nodeUpdated(nodeId);
+}
+
+void BlueprintGraphModel::removeSwitchCaseAt(QtNodes::NodeId nodeId, int caseIndex)
+{
+	Core::FunctionGraph &g = activeGraph();
+	Core::NodeInstance *node = g.findNode(toCoreId(nodeId));
+	if (!node)
+		return;
+
+	QJsonArray cases = node->properties.value(QStringLiteral("cases")).toArray();
+	if (caseIndex < 0 || caseIndex >= cases.size())
+		return;
+
+	cases.removeAt(caseIndex);
+	node->properties[QStringLiteral("cases")] = cases;
+
+	const QString removedPin = QStringLiteral("case_%1").arg(caseIndex);
+	g.wires.erase(
+		std::remove_if(g.wires.begin(), g.wires.end(), [&](const Core::Wire &w) {
+			return w.fromNodeId == node->id && w.fromPinId == removedPin;
+		}),
+		g.wires.end());
+
+	for (Core::Wire &w : g.wires)
+	{
+		if (w.fromNodeId == node->id && w.fromPinId.startsWith(QStringLiteral("case_")))
+		{
+			bool ok = false;
+			const int idx = w.fromPinId.mid(5).toInt(&ok);
+			if (ok && idx > caseIndex)
+				w.fromPinId = QStringLiteral("case_%1").arg(idx - 1);
+		}
+	}
+
+	pruneInvalidWiresInGraph(g);
+	m_nodeSizes.clear();
+	m_validationStates.clear();
+	Q_EMIT aboutToRebuildNodePorts(nodeId);
+	Q_EMIT modelReset();
+	reapplyActiveGraphDiagnostics();
 }
 
 void BlueprintGraphModel::setPinDefaultValue(QtNodes::NodeId nodeId, const QString &pinId, const QJsonValue &val)
@@ -948,6 +1075,105 @@ bool BlueprintGraphModel::removeVariable(const QString &varId)
 	}
 
 	Q_EMIT variablesChanged();
+	return true;
+}
+
+QString BlueprintGraphModel::addEventDispatcher(Core::EventDispatcherDecl decl)
+{
+	if (decl.id.isEmpty())
+		decl.id = QStringLiteral("disp_%1").arg(QUuid::createUuid().toString(QUuid::Id128).left(8));
+	if (decl.name.isEmpty())
+		decl.name = QStringLiteral("OnCustomDispatcher");
+
+	QString baseName = decl.name;
+	int suffix = 1;
+	while (m_doc.findEventDispatcher(decl.name) != nullptr)
+		decl.name = QStringLiteral("%1_%2").arg(baseName).arg(suffix++);
+
+	m_doc.eventDispatchers.push_back(decl);
+	Q_EMIT eventDispatchersChanged();
+	return decl.id;
+}
+
+bool BlueprintGraphModel::updateEventDispatcher(const QString &dispatcherId, const Core::EventDispatcherDecl &updated)
+{
+	for (Core::EventDispatcherDecl &d : m_doc.eventDispatchers)
+	{
+		if (d.id != dispatcherId)
+			continue;
+
+		auto paramsDiffer = [](const std::vector<Core::FunctionParam> &a, const std::vector<Core::FunctionParam> &b) {
+			if (a.size() != b.size())
+				return true;
+			for (size_t i = 0; i < a.size(); ++i)
+			{
+				if (a[i].id != b[i].id || a[i].typeId != b[i].typeId)
+					return true;
+			}
+			return false;
+		};
+		const bool portsChanged = paramsDiffer(d.params, updated.params);
+
+		d = updated;
+		d.id = dispatcherId;
+
+		const QString activeId = activeGraphId();
+		for (Core::FunctionGraph &g : m_doc.graphs)
+		{
+			const size_t beforeWires = g.wires.size();
+			pruneInvalidWiresInGraph(g);
+			if (g.id == activeId)
+			{
+				if (portsChanged || g.wires.size() != beforeWires)
+				{
+					m_nodeSizes.clear();
+					m_validationStates.clear();
+					Q_EMIT modelReset();
+					reapplyActiveGraphDiagnostics();
+				}
+				else
+				{
+					for (const Core::NodeInstance &n : g.nodes)
+					{
+						if ((n.descriptorId == QStringLiteral("core.event.call_dispatcher") ||
+								n.descriptorId == QStringLiteral("core.event.bind_dispatcher")) &&
+							n.properties.value(QStringLiteral("dispatcherId")).toString() == dispatcherId)
+						{
+							Q_EMIT nodeUpdated(toQtNodeId(n.id));
+						}
+					}
+				}
+			}
+		}
+
+		Q_EMIT eventDispatchersChanged();
+		return true;
+	}
+	return false;
+}
+
+bool BlueprintGraphModel::removeEventDispatcher(const QString &dispatcherId)
+{
+	const auto it = std::find_if(m_doc.eventDispatchers.begin(), m_doc.eventDispatchers.end(), [&](const Core::EventDispatcherDecl &d) {
+		return d.id == dispatcherId;
+	});
+	if (it == m_doc.eventDispatchers.end())
+		return false;
+
+	m_doc.eventDispatchers.erase(it);
+	for (Core::FunctionGraph &g : m_doc.graphs)
+	{
+		pruneInvalidWiresInGraph(g);
+		if (g.id == activeGraphId())
+		{
+			m_nodeSizes.clear();
+			m_validationStates.clear();
+			Q_EMIT modelReset();
+			reapplyActiveGraphDiagnostics();
+		}
+	}
+
+	Q_EMIT eventDispatchersChanged();
 	return true;
 }
 
@@ -1283,6 +1509,7 @@ void BlueprintGraphModel::loadDocument(Core::BlueprintDocument doc)
 	m_activeGraphId = m_doc.eventGraph().id;
 	Q_EMIT modelReset();
 	Q_EMIT variablesChanged();
+	Q_EMIT eventDispatchersChanged();
 	Q_EMIT graphsChanged();
 	Q_EMIT activeGraphChanged(m_activeGraphId);
 	Q_EMIT documentMetaChanged();

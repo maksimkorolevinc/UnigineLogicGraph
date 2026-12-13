@@ -1,5 +1,7 @@
 #include "CoreNodes.h"
 
+#include <QJsonArray>
+
 namespace LogicGraph::Core
 {
 
@@ -8,6 +10,7 @@ namespace
 
 const QString kColorEvent = QStringLiteral("#8C3E3E");
 const QString kColorFlow = QStringLiteral("#56585C");
+const QString kColorTime = QStringLiteral("#3D6E85");
 const QString kColorVar = QStringLiteral("#3B7575");
 const QString kColorMath = QStringLiteral("#447544");
 const QString kColorVector = QStringLiteral("#3F6A78");
@@ -165,6 +168,7 @@ void registerEventNodes(NodeCatalog &catalog)
 	QJsonObject customProps;
 	customProps[QStringLiteral("methodName")] = QStringLiteral("OnCustomEvent");
 	customProps[QStringLiteral("params")] = QString();
+	customProps[QStringLiteral("accessModifier")] = QStringLiteral("public");
 	catalog.registerNode(makeEmitterNode(
 		QStringLiteral("core.event.custom"),
 		QStringLiteral("Custom Event"),
@@ -175,6 +179,51 @@ void registerEventNodes(NodeCatalog &catalog)
 		{PinDescriptor::execOut()},
 		customProps,
 		QStringLiteral("User-defined method / event entry point.")));
+
+	QJsonObject dispProps;
+	dispProps[QStringLiteral("dispatcherId")] = QString();
+	catalog.registerNode(makeEmitterNode(
+		QStringLiteral("core.event.call_dispatcher"),
+		QStringLiteral("Call Event Dispatcher"),
+		QStringLiteral("Events"),
+		kColorEvent,
+		false,
+		false,
+		{PinDescriptor::execIn(), PinDescriptor::execOut()},
+		dispProps,
+		QStringLiteral("Invokes a Blueprint Event Dispatcher on this component.")));
+
+	catalog.registerNode(makeEmitterNode(
+		QStringLiteral("core.event.bind_dispatcher"),
+		QStringLiteral("Bind Event Dispatcher"),
+		QStringLiteral("Events"),
+		kColorEvent,
+		false,
+		false,
+		{
+			PinDescriptor::execIn(QStringLiteral("exec"), QStringLiteral("Bind")),
+			PinDescriptor::execIn(QStringLiteral("unbind"), QStringLiteral("Unbind")),
+			PinDescriptor::execOut(QStringLiteral("exec"), QStringLiteral("Exec")),
+			PinDescriptor::execOut(QStringLiteral("on_event"), QStringLiteral("On Event"))
+		},
+		dispProps,
+		QStringLiteral("Subscribes to a Blueprint Event Dispatcher and executes On Event when invoked.")));
+
+	catalog.registerNode(makeEmitterNode(
+		QStringLiteral("core.event.send_to_node"),
+		QStringLiteral("Send Event To Node"),
+		QStringLiteral("Events"),
+		kColorEvent,
+		false,
+		false,
+		{
+			PinDescriptor::execIn(),
+			PinDescriptor::dataIn(QStringLiteral("target"), QStringLiteral("Target"), QStringLiteral("unigine.node"), QStringLiteral("__self_node")),
+			PinDescriptor::dataIn(QStringLiteral("eventName"), QStringLiteral("Event Name"), QStringLiteral("core.string"), QStringLiteral("OnCustomEvent")),
+			PinDescriptor::execOut()
+		},
+		{},
+		QStringLiteral("Finds matching public parameterless method on components of target Node and invokes it.")));
 }
 
 void registerFlowNodes(NodeCatalog &catalog)
@@ -193,6 +242,8 @@ void registerFlowNodes(NodeCatalog &catalog)
 			PinDescriptor::execOut(QStringLiteral("false"), QStringLiteral("False"))
 		}));
 
+	QJsonObject seqProps;
+	seqProps[QStringLiteral("pinCount")] = 2;
 	catalog.registerNode(makeEmitterNode(
 		QStringLiteral("core.flow.sequence"),
 		QStringLiteral("Sequence"),
@@ -204,7 +255,71 @@ void registerFlowNodes(NodeCatalog &catalog)
 			PinDescriptor::execIn(),
 			PinDescriptor::execOut(QStringLiteral("then_0"), QStringLiteral("Then 0")),
 			PinDescriptor::execOut(QStringLiteral("then_1"), QStringLiteral("Then 1"))
-		}));
+		},
+		seqProps,
+		QStringLiteral("Executes output pins sequentially in order (pin count editable in Inspector).")));
+
+	QJsonObject swIntProps;
+	swIntProps[QStringLiteral("cases")] = QJsonArray{0, 1, 2};
+	catalog.registerNode(makeEmitterNode(
+		QStringLiteral("core.flow.switch_int"),
+		QStringLiteral("Switch on Int"),
+		QStringLiteral("Flow Control"),
+		kColorFlow,
+		false,
+		false,
+		{
+			PinDescriptor::execIn(),
+			PinDescriptor::dataIn(QStringLiteral("selection"), QStringLiteral("Selection"), QStringLiteral("core.int"), 0),
+			PinDescriptor::execOut(QStringLiteral("default"), QStringLiteral("Default")),
+			PinDescriptor::execOut(QStringLiteral("case_0"), QStringLiteral("0")),
+			PinDescriptor::execOut(QStringLiteral("case_1"), QStringLiteral("1")),
+			PinDescriptor::execOut(QStringLiteral("case_2"), QStringLiteral("2"))
+		},
+		swIntProps,
+		QStringLiteral("Branches execution based on an integer selector (cases editable in Inspector).")));
+
+	QJsonObject swStrProps;
+	swStrProps[QStringLiteral("cases")] = QJsonArray{QStringLiteral("Idle"), QStringLiteral("Move")};
+	swStrProps[QStringLiteral("caseSensitive")] = true;
+	catalog.registerNode(makeEmitterNode(
+		QStringLiteral("core.flow.switch_string"),
+		QStringLiteral("Switch on String"),
+		QStringLiteral("Flow Control"),
+		kColorFlow,
+		false,
+		false,
+		{
+			PinDescriptor::execIn(),
+			PinDescriptor::dataIn(QStringLiteral("selection"), QStringLiteral("Selection"), QStringLiteral("core.string"), QString()),
+			PinDescriptor::execOut(QStringLiteral("default"), QStringLiteral("Default")),
+			PinDescriptor::execOut(QStringLiteral("case_0"), QStringLiteral("Idle")),
+			PinDescriptor::execOut(QStringLiteral("case_1"), QStringLiteral("Move"))
+		},
+		swStrProps,
+		QStringLiteral("Branches execution based on a string selector (cases editable in Inspector).")));
+
+	QJsonObject swEnumProps;
+	swEnumProps[QStringLiteral("enumTypeId")] = QStringLiteral("unigine.input_key");
+	swEnumProps[QStringLiteral("cases")] = QJsonArray{QStringLiteral("W"), QStringLiteral("A"), QStringLiteral("S"), QStringLiteral("D")};
+	catalog.registerNode(makeEmitterNode(
+		QStringLiteral("core.flow.switch_enum"),
+		QStringLiteral("Switch on Enum"),
+		QStringLiteral("Flow Control"),
+		kColorFlow,
+		false,
+		false,
+		{
+			PinDescriptor::execIn(),
+			PinDescriptor::dataIn(QStringLiteral("selection"), QStringLiteral("Selection"), QStringLiteral("core.any")),
+			PinDescriptor::execOut(QStringLiteral("default"), QStringLiteral("Default")),
+			PinDescriptor::execOut(QStringLiteral("case_0"), QStringLiteral("W")),
+			PinDescriptor::execOut(QStringLiteral("case_1"), QStringLiteral("A")),
+			PinDescriptor::execOut(QStringLiteral("case_2"), QStringLiteral("S")),
+			PinDescriptor::execOut(QStringLiteral("case_3"), QStringLiteral("D"))
+		},
+		swEnumProps,
+		QStringLiteral("Branches execution based on an enum value (enum type & cases editable in Inspector).")));
 
 	catalog.registerNode(makeEmitterNode(
 		QStringLiteral("core.flow.for_loop"),
@@ -821,6 +936,19 @@ void registerUnigineNodes(NodeCatalog &catalog)
 		},
 		QStringLiteral("({target}).Name")));
 
+	catalog.registerNode(makeExprNode(
+		QStringLiteral("unigine.component.get_by_name"),
+		QStringLiteral("Get Component By Name"),
+		QStringLiteral("UNIGINE/Node"),
+		kColorUnigine,
+		{
+			PinDescriptor::dataIn(QStringLiteral("target"), QStringLiteral("Target"), tNode, selfDefault),
+			PinDescriptor::dataIn(QStringLiteral("name"), QStringLiteral("Class Name"), tString, QString()),
+			PinDescriptor::dataOut(QStringLiteral("component"), QStringLiteral("Component"), QStringLiteral("unigine.component"))
+		},
+		QStringLiteral("ComponentSystem.GetComponent({target}, {name})"),
+		QStringLiteral("Gets the component of the specified C# class name attached to the target Node.")));
+
 	catalog.registerNode(makeStmtNode(
 		QStringLiteral("unigine.debug.log_message"),
 		QStringLiteral("Log Message"),
@@ -874,6 +1002,92 @@ void registerFunctionNodes(NodeCatalog &catalog)
 		QStringLiteral("Invokes a user-defined Blueprint function defined on this component.")));
 }
 
+void registerTimeNodes(NodeCatalog &catalog)
+{
+	const QString tFloat = QStringLiteral("core.float");
+	const QString tBool = QStringLiteral("core.bool");
+	const QString tString = QStringLiteral("core.string");
+
+	catalog.registerNode(makeEmitterNode(
+		QStringLiteral("core.time.delay"),
+		QStringLiteral("Delay"),
+		QStringLiteral("Time"),
+		kColorTime,
+		false,
+		false,
+		{
+			PinDescriptor::execIn(QStringLiteral("exec"), QStringLiteral("Exec")),
+			PinDescriptor::execIn(QStringLiteral("cancel"), QStringLiteral("Cancel")),
+			PinDescriptor::dataIn(QStringLiteral("duration"), QStringLiteral("Duration (s)"), tFloat, 1.0),
+			PinDescriptor::execOut(QStringLiteral("completed"), QStringLiteral("Completed"))
+		},
+		{},
+		QStringLiteral("Performs a latent delay driven by Game.IFps, ignoring triggers while already running.")));
+
+	catalog.registerNode(makeEmitterNode(
+		QStringLiteral("core.time.retriggerable_delay"),
+		QStringLiteral("Retriggerable Delay"),
+		QStringLiteral("Time"),
+		kColorTime,
+		false,
+		false,
+		{
+			PinDescriptor::execIn(QStringLiteral("exec"), QStringLiteral("Exec")),
+			PinDescriptor::execIn(QStringLiteral("cancel"), QStringLiteral("Cancel")),
+			PinDescriptor::dataIn(QStringLiteral("duration"), QStringLiteral("Duration (s)"), tFloat, 1.0),
+			PinDescriptor::execOut(QStringLiteral("completed"), QStringLiteral("Completed"))
+		},
+		{},
+		QStringLiteral("Performs a latent delay driven by Game.IFps, resetting the timer on each trigger.")));
+
+	catalog.registerNode(makeEmitterNode(
+		QStringLiteral("core.time.set_timer"),
+		QStringLiteral("Set Timer"),
+		QStringLiteral("Time"),
+		kColorTime,
+		false,
+		false,
+		{
+			PinDescriptor::execIn(),
+			PinDescriptor::dataIn(QStringLiteral("name"), QStringLiteral("Timer Name"), tString, QStringLiteral("MyTimer")),
+			PinDescriptor::dataIn(QStringLiteral("interval"), QStringLiteral("Interval (s)"), tFloat, 1.0),
+			PinDescriptor::dataIn(QStringLiteral("looping"), QStringLiteral("Looping"), tBool, true),
+			PinDescriptor::execOut(QStringLiteral("exec"), QStringLiteral("Exec")),
+			PinDescriptor::execOut(QStringLiteral("on_tick"), QStringLiteral("On Tick"))
+		},
+		{},
+		QStringLiteral("Starts or replaces a named timer driven by Game.IFps.")));
+
+	catalog.registerNode(makeEmitterNode(
+		QStringLiteral("core.time.clear_timer"),
+		QStringLiteral("Clear Timer"),
+		QStringLiteral("Time"),
+		kColorTime,
+		false,
+		false,
+		{
+			PinDescriptor::execIn(),
+			PinDescriptor::dataIn(QStringLiteral("name"), QStringLiteral("Timer Name"), tString, QStringLiteral("MyTimer")),
+			PinDescriptor::execOut()
+		},
+		{},
+		QStringLiteral("Stops and removes a named timer.")));
+
+	catalog.registerNode(makeEmitterNode(
+		QStringLiteral("core.time.is_timer_active"),
+		QStringLiteral("Is Timer Active"),
+		QStringLiteral("Time"),
+		kColorTime,
+		true,
+		false,
+		{
+			PinDescriptor::dataIn(QStringLiteral("name"), QStringLiteral("Timer Name"), tString, QStringLiteral("MyTimer")),
+			PinDescriptor::dataOut(QStringLiteral("active"), QStringLiteral("Active"), tBool)
+		},
+		{},
+		QStringLiteral("Returns true if a named timer is currently running.")));
+}
+
 } // namespace
 
 void registerCoreNodes(NodeCatalog &catalog)
@@ -882,6 +1096,7 @@ void registerCoreNodes(NodeCatalog &catalog)
 	registerFlowNodes(catalog);
 	registerVariableNodes(catalog);
 	registerFunctionNodes(catalog);
+	registerTimeNodes(catalog);
 	registerMathAndVectorNodes(catalog);
 	registerLogicAndStringNodes(catalog);
 	registerUnigineNodes(catalog);

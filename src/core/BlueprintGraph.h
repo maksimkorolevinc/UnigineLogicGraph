@@ -62,6 +62,13 @@ struct FunctionParam
 	QJsonValue defaultValue;
 };
 
+struct EventDispatcherDecl
+{
+	QString id;
+	QString name;
+	std::vector<FunctionParam> params;
+};
+
 class FunctionGraph
 {
 public:
@@ -106,11 +113,13 @@ public:
 	QString outputDirectory;
 	QString propertyGuid;
 	std::vector<VariableDecl> variables;
+	std::vector<EventDispatcherDecl> eventDispatchers;
 	std::vector<FunctionGraph> graphs;
 
 	BlueprintDocument();
 
 	const VariableDecl *findVariable(const QString &varIdOrName) const;
+	const EventDispatcherDecl *findEventDispatcher(const QString &idOrName) const;
 	FunctionGraph &eventGraph();
 	const FunctionGraph &eventGraph() const;
 	FunctionGraph *findGraph(const QString &graphIdOrName);

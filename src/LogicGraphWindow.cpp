@@ -427,6 +427,7 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	connect(m_view, &LogicGraphView::nodeTypeDropped, this, &LogicGraphWindow::onNodeTypeDropped);
 	connect(m_view, &LogicGraphView::variableDropped, this, &LogicGraphWindow::onVariableDropped);
 	connect(m_view, &LogicGraphView::functionDropped, this, &LogicGraphWindow::onFunctionDropped);
+	connect(m_view, &LogicGraphView::eventDispatcherDropped, this, &LogicGraphWindow::onEventDispatcherDropped);
 	connect(m_view, &LogicGraphView::draftConnectionDroppedOnCanvas, this, &LogicGraphWindow::onDraftConnectionDropped);
 	connect(m_view, &LogicGraphView::connectionDoubleClicked, this, &LogicGraphWindow::onConnectionDoubleClicked);
 	connect(m_view, &LogicGraphView::csharpFilesDropped, this, &LogicGraphWindow::onCSharpFilesDropped);
@@ -436,6 +437,8 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	connect(m_myBlueprint, &Editor::MyBlueprintPanel::variableDoubleClicked, this, &LogicGraphWindow::onVariableDoubleClicked);
 	connect(m_myBlueprint, &Editor::MyBlueprintPanel::functionSelected, m_detailsPanel, &Editor::DetailsPanel::inspectFunction);
 	connect(m_myBlueprint, &Editor::MyBlueprintPanel::functionOpenRequested, this, &LogicGraphWindow::onSwitchActiveGraph);
+	connect(m_myBlueprint, &Editor::MyBlueprintPanel::eventDispatcherSelected, m_detailsPanel, &Editor::DetailsPanel::inspectEventDispatcher);
+	connect(m_myBlueprint, &Editor::MyBlueprintPanel::eventDispatcherDoubleClicked, this, &LogicGraphWindow::onEventDispatcherDoubleClicked);
 	connect(m_myBlueprint, &Editor::MyBlueprintPanel::classSettingsRequested, m_detailsPanel, &Editor::DetailsPanel::inspectClassSettings);
 	connect(m_detailsPanel, &Editor::DetailsPanel::compileRequested, this, &LogicGraphWindow::onCompileBlueprint);
 	connect(m_detailsPanel, &Editor::DetailsPanel::attachRequested, this, &LogicGraphWindow::onAttachToSelectedNodes);
@@ -448,6 +451,7 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	connect(m_scene, &Editor::BlueprintGraphicsScene::commentBoxSelected, m_detailsPanel, &Editor::DetailsPanel::inspectCommentBox);
 	connect(m_scene, &QGraphicsScene::selectionChanged, this, [this]() {
 		if (m_scene &&
+			!m_scene->isRebuildingPorts() &&
 			m_scene->selectedNodes().empty() &&
 			m_scene->selectedCommentIds().empty() &&
 			m_graphModel)
@@ -482,6 +486,7 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 		markModelDirty();
 	});
 	connect(m_graphModel.get(), &Editor::BlueprintGraphModel::variablesChanged, this, markModelDirty);
+	connect(m_graphModel.get(), &Editor::BlueprintGraphModel::eventDispatchersChanged, this, markModelDirty);
 	connect(m_graphModel.get(), &Editor::BlueprintGraphModel::commentsChanged, this, markModelDirty);
 	connect(m_graphModel.get(), &Editor::BlueprintGraphModel::commentBoxUpdated, this, [markModelDirty](quint64) {
 		markModelDirty();
@@ -1400,6 +1405,49 @@ void LogicGraphWindow::onVariableDoubleClicked(const QString &variableId)
 		? m_view->mapToScene(m_view->viewport()->rect().center())
 		: QPointF(0.0, 0.0);
 	spawnVariableAccessMenu(variableId, center, QCursor::pos());
+}
+
+void LogicGraphWindow::spawnEventDispatcherMenu(
+	const QString &dispatcherId,
+	const QPointF &scenePos,
+	const QPoint &globalPos)
+{
+	const Core::EventDispatcherDecl *d = m_graphModel->document().findEventDispatcher(dispatcherId);
+	if (!d)
+		return;
+
+	QTimer::singleShot(0, this, [this, dispatcherId, dispName = d->name, scenePos, globalPos]() {
+		QMenu menu(this);
+		QAction *callAct = menu.addAction(QStringLiteral("Call %1").arg(dispName));
+		QAction *bindAct = menu.addAction(QStringLiteral("Bind %1").arg(dispName));
+
+		QAction *chosen = menu.exec(globalPos);
+		if (!chosen || (chosen != callAct && chosen != bindAct))
+			return;
+
+		QJsonObject props;
+		props[QStringLiteral("dispatcherId")] = dispatcherId;
+		const QString descId = (chosen == callAct)
+			? QStringLiteral("core.event.call_dispatcher")
+			: QStringLiteral("core.event.bind_dispatcher");
+		const QtNodes::NodeId nid = m_graphModel->addNodeWithProperties(descId, scenePos, props);
+		if (nid != QtNodes::InvalidNodeId)
+			m_detailsPanel->inspectNode(nid);
+		updateStatusBar();
+	});
+}
+
+void LogicGraphWindow::onEventDispatcherDropped(const QString &dispatcherId, const QPointF &scenePos)
+{
+	spawnEventDispatcherMenu(dispatcherId, scenePos, QCursor::pos());
+}
+
+void LogicGraphWindow::onEventDispatcherDoubleClicked(const QString &dispatcherId)
+{
+	const QPointF center = m_view
+		? m_view->mapToScene(m_view->viewport()->rect().center())
+		: QPointF(0.0, 0.0);
+	spawnEventDispatcherMenu(dispatcherId, center, QCursor::pos());
 }
 
 void LogicGraphWindow::onDraftConnectionDropped(

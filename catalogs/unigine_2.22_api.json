@@ -287,7 +287,12 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "WORLD",
+        "ENGINE",
+        "MANUAL"
+      ]
     },
     {
       "id": "unigine.enum.node_type",
@@ -297,7 +302,138 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "NODE_BEGIN",
+        "NODE_DUMMY",
+        "DUMMY",
+        "NUM_GEODETICS",
+        "NODE_LAYER",
+        "LAYER",
+        "NODE_TRIGGER",
+        "TRIGGER",
+        "NUM_SOUNDS",
+        "NUM_NAVIGATIONS",
+        "NUM_PARTICLES_FIELDS",
+        "NODE_REFERENCE",
+        "NUM_OBSTACLES",
+        "REFERENCE",
+        "NUM_DECALS",
+        "NUM_PLAYERS",
+        "EXTERN",
+        "NODE_EXTERN",
+        "NUM_FIELDS",
+        "NUM_PHYSICALS",
+        "NODE_SEQUENCE_PLAYER",
+        "NODE_END",
+        "NODE_SKELETON_POSE",
+        "NUM_LIGHTS",
+        "WORLD_SPLINE_GRAPH",
+        "WORLD_BEGIN",
+        "WORLD_TRIGGER",
+        "WORLD_CLUTTER",
+        "NUM_WORLDS",
+        "WORLD_SWITCHER",
+        "WORLD_OCCLUDER",
+        "WORLD_OCCLUDER_MESH",
+        "WORLD_TRANSFORM_PATH",
+        "WORLD_TRANSFORM_JOINT",
+        "WORLD_EXPRESSION",
+        "WORLD_END",
+        "WORLD_EXTERN",
+        "GEODETIC_END",
+        "GEODETIC_PIVOT",
+        "GEODETIC_BEGIN",
+        "FIELD_BEGIN",
+        "FIELD_SPACER",
+        "FIELD_ANIMATION",
+        "FIELD_HEIGHT",
+        "FIELD_SHORELINE",
+        "FIELD_END",
+        "FIELD_WEATHER",
+        "PARTICLES_FIELD_SPACER",
+        "PARTICLES_FIELD_BEGIN",
+        "PARTICLES_FIELD_END",
+        "PARTICLES_FIELD_DEFLECTOR",
+        "LIGHT_VOXEL_PROBE",
+        "LIGHT_BEGIN",
+        "NUM_OBJECTS",
+        "LIGHT_ENVIRONMENT_PROBE",
+        "LIGHT_PLANAR_PROBE",
+        "LIGHT_OMNI",
+        "LIGHT_PROJ",
+        "LIGHT_WORLD",
+        "LIGHT_END",
+        "DECAL_BEGIN",
+        "DECAL_PROJ",
+        "DECAL_ORTHO",
+        "DECAL_MESH",
+        "DECAL_END",
+        "LANDSCAPE_LAYER_MAP",
+        "LANDSCAPE_LAYER_END",
+        "LANDSCAPE_LAYER_BEGIN",
+        "OBJECT_DUMMY",
+        "OBJECT_BEGIN",
+        "OBJECT_DYNAMIC",
+        "OBJECT_MESH_STATIC",
+        "OBJECT_MESH_CLUSTER",
+        "OBJECT_MESH_CLUTTER",
+        "OBJECT_MESH_SKINNED_LEGACY",
+        "OBJECT_MESH_SKINNED",
+        "OBJECT_MESH_DYNAMIC",
+        "OBJECT_MESH_SPLINE_CLUSTER",
+        "OBJECT_LANDSCAPE_TERRAIN",
+        "OBJECT_TERRAIN_GLOBAL",
+        "OBJECT_GRASS",
+        "OBJECT_PARTICLES",
+        "OBJECT_BILLBOARDS",
+        "OBJECT_VOLUME_BOX",
+        "OBJECT_VOLUME_SPHERE",
+        "OBJECT_VOLUME_OMNI",
+        "OBJECT_VOLUME_PROJ",
+        "OBJECT_GUI",
+        "OBJECT_GUI_MESH",
+        "OBJECT_WATER_GLOBAL",
+        "OBJECT_WATER_MESH",
+        "OBJECT_SKY",
+        "OBJECT_CLOUD_LAYER",
+        "OBJECT_EXTERN",
+        "OBJECT_TEXT",
+        "OBJECT_END",
+        "PLAYER_BEGIN",
+        "PLAYER_DUMMY",
+        "PLAYER_SPECTATOR",
+        "PLAYER_PERSECUTOR",
+        "PLAYER_ACTOR",
+        "PLAYER_END",
+        "PHYSICAL_BEGIN",
+        "PHYSICAL_WIND",
+        "PHYSICAL_FORCE",
+        "PHYSICAL_NOISE",
+        "PHYSICAL_WATER",
+        "PHYSICAL_TRIGGER",
+        "PHYSICAL_END",
+        "NAVIGATION_SECTOR",
+        "NAVIGATION_BEGIN",
+        "NAVIGATION_END",
+        "NAVIGATION_MESH",
+        "EXPERIMENTAL_NAVIGATION_MESH",
+        "EXPERIMENTAL_NAVIGATION_BEGIN",
+        "EXPERIMENTAL_NAVIGATION_MESH_INVOKER",
+        "EXPERIMENTAL_NAVIGATION_END",
+        "EXPERIMENTAL_NAVIGATION_MESH_AREA_VOLUME",
+        "OBSTACLE_BOX",
+        "OBSTACLE_BEGIN",
+        "OBSTACLE_SPHERE",
+        "OBSTACLE_END",
+        "OBSTACLE_CAPSULE",
+        "SOUND_SOURCE",
+        "SOUND_BEGIN",
+        "SOUND_END",
+        "SOUND_REVERB",
+        "NUM_NODES",
+        "ANY_TYPE"
+      ]
     },
     {
       "id": "unigine.enum.math_lib_axis",
@@ -307,7 +443,15 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "X",
+        "Y",
+        "Z",
+        "NX",
+        "NY",
+        "NZ"
+      ]
     },
     {
       "id": "unigine.enum.object_surface_lighting_mode",
@@ -317,7 +461,12 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "STATIC",
+        "DYNAMIC",
+        "ADVANCED"
+      ]
     },
     {
       "id": "unigine.enum.object_surface_shadow_mode",
@@ -327,7 +476,11 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "MIXED",
+        "DYNAMIC"
+      ]
     },
     {
       "id": "unigine.enum.render_pass",
@@ -337,7 +490,64 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "WIREFRAME",
+        "VISUALIZER_SOLID",
+        "VISUALIZER_QUAD_OVERDRAW",
+        "VISUALIZER_QUAD_OVERDRAW_NO_DEPTH_PREPASS",
+        "DEFERRED",
+        "AUXILIARY",
+        "EMISSION",
+        "REFRACTION",
+        "TRANSPARENT_BLUR",
+        "AMBIENT",
+        "LIGHT_VOXEL_PROBE",
+        "LIGHT_ENVIRONMENT_PROBE",
+        "LIGHT_PLANAR_PROBE",
+        "SHADOW",
+        "DEPTH_PRE_PASS",
+        "MS_DEPTH",
+        "POST",
+        "LIGHTMAP_DATA",
+        "PROCEDURAL_DECALS",
+        "PROCEDURAL_FIELDS",
+        "MIXED_REALITY_BLEND_MASK_COLOR",
+        "CUSTOM_0",
+        "CUSTOM_1",
+        "CUSTOM_2",
+        "CUSTOM_3",
+        "CUSTOM_4",
+        "CUSTOM_5",
+        "CUSTOM_6",
+        "CUSTOM_7",
+        "CUSTOM_8",
+        "CUSTOM_9",
+        "CUSTOM_10",
+        "CUSTOM_11",
+        "CUSTOM_12",
+        "CUSTOM_13",
+        "CUSTOM_14",
+        "CUSTOM_15",
+        "CUSTOM_16",
+        "CUSTOM_17",
+        "CUSTOM_18",
+        "CUSTOM_19",
+        "CUSTOM_20",
+        "CUSTOM_21",
+        "CUSTOM_22",
+        "CUSTOM_23",
+        "CUSTOM_24",
+        "CUSTOM_25",
+        "CUSTOM_26",
+        "CUSTOM_27",
+        "CUSTOM_28",
+        "CUSTOM_29",
+        "CUSTOM_30",
+        "CUSTOM_31",
+        "CUSTOM_32",
+        "NUM_PASSES"
+      ]
     },
     {
       "id": "unigine.enum.object_mesh_static_procedural_mode",
@@ -347,7 +557,13 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "DISABLE",
+        "DYNAMIC",
+        "FILE",
+        "BLOB"
+      ]
     },
     {
       "id": "unigine.enum.object_mesh_static_lightmap_mode",
@@ -357,7 +573,12 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "UNIQUE",
+        "CUSTOM",
+        "SURFACE"
+      ]
     },
     {
       "id": "unigine.enum.object_mesh_static_lightmap_quality",
@@ -367,7 +588,15 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "GLOBAL",
+        "DRAFT",
+        "LOW",
+        "MEDIUM",
+        "HIGH",
+        "ULTRA"
+      ]
     },
     {
       "id": "unigine.enum.object_mesh_static_surface_custom_texture_mode",
@@ -377,7 +606,11 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "UNIQUE",
+        "SURFACE"
+      ]
     },
     {
       "id": "unigine.enum.light_color_mode",
@@ -387,7 +620,11 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "CLASSIC",
+        "TEMPERATURE"
+      ]
     },
     {
       "id": "unigine.enum.light_mode",
@@ -397,7 +634,11 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "DYNAMIC",
+        "STATIC"
+      ]
     },
     {
       "id": "unigine.enum.light_shadow_color_mode",
@@ -407,7 +648,11 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "IES",
+        "SIMPLE"
+      ]
     },
     {
       "id": "unigine.enum.light_shadow_filter",
@@ -417,7 +662,15 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "DISABLED",
+        "LOW",
+        "MEDIUM",
+        "HIGH",
+        "ULTRA",
+        "GLOBAL"
+      ]
     },
     {
       "id": "unigine.enum.light_shadow_mode",
@@ -427,7 +680,11 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "MIXED",
+        "STATIC"
+      ]
     },
     {
       "id": "unigine.enum.light_shadow_penumbra",
@@ -437,7 +694,15 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "DISABLED",
+        "LOW",
+        "MEDIUM",
+        "HIGH",
+        "ULTRA",
+        "GLOBAL"
+      ]
     },
     {
       "id": "unigine.enum.light_shadow_resolution",
@@ -447,7 +712,19 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "MODE_64",
+        "MODE_128",
+        "MODE_256",
+        "MODE_512",
+        "MODE_1024",
+        "MODE_2048",
+        "MODE_4096",
+        "MODE_8192",
+        "MODE_16384",
+        "MODE_DEFAULT"
+      ]
     },
     {
       "id": "unigine.enum.light_shape",
@@ -457,7 +734,14 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "POINT",
+        "SPHERE",
+        "CAPSULE",
+        "RECTANGLE",
+        "DEFAULT"
+      ]
     },
     {
       "id": "unigine.enum.light_world_scattering",
@@ -467,7 +751,12 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "NONE",
+        "SUN",
+        "MOON"
+      ]
     },
     {
       "id": "unigine.enum.light_world_shadow_cascade_mode",
@@ -477,7 +766,11 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "DYNAMIC",
+        "STATIC"
+      ]
     },
     {
       "id": "unigine.enum.light_world_shadow_cascade_origin_mode",
@@ -487,7 +780,11 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "AUTO",
+        "MANUAL"
+      ]
     },
     {
       "id": "unigine.enum.light_world_shadow_cascade_placement_mode",
@@ -497,7 +794,11 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "UNIFORM",
+        "VIEW_FITTED"
+      ]
     },
     {
       "id": "unigine.enum.camera_fov_fixed",
@@ -507,7 +808,11 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "VERTICAL",
+        "HORIZONTAL"
+      ]
     },
     {
       "id": "unigine.enum.camera_fov_mode",
@@ -517,7 +822,11 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "VERTICAL",
+        "PHYSICALLY_BASED_CAMERA"
+      ]
     },
     {
       "id": "unigine.enum.camera_projection_mode",
@@ -527,7 +836,11 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "PERSPECTIVE",
+        "ORTHOGRAPHIC"
+      ]
     },
     {
       "id": "unigine.enum.body_type",
@@ -537,7 +850,18 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "BODY_DUMMY",
+        "BODY_RIGID",
+        "BODY_RAGDOLL",
+        "BODY_FRACTURE",
+        "BODY_ROPE",
+        "BODY_CLOTH",
+        "BODY_WATER",
+        "BODY_PATH",
+        "NUM_BODIES"
+      ]
     },
     {
       "id": "unigine.enum.shape_type",
@@ -547,7 +871,15 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "SHAPE_SPHERE",
+        "SHAPE_CAPSULE",
+        "SHAPE_CYLINDER",
+        "SHAPE_BOX",
+        "SHAPE_CONVEX",
+        "NUM_SHAPES"
+      ]
     },
     {
       "id": "unigine.enum.world_moving_immovable_nodes_mode",
@@ -557,7 +889,12 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "BAN",
+        "WARNING",
+        "ALLOW"
+      ]
     },
     {
       "id": "unigine.enum.physics_show_type",
@@ -567,7 +904,12 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "DISABLED",
+        "WIREFRAME",
+        "SOLID"
+      ]
     },
     {
       "id": "unigine.enum.physics_update_mode",
@@ -577,7 +919,11 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "BEFORE_RENDERING",
+        "ASYNC_RENDERING"
+      ]
     },
     {
       "id": "unigine.enum.input_mouse_handle",
@@ -587,7 +933,12 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "GRAB",
+        "SOFT",
+        "USER"
+      ]
     },
     {
       "id": "unigine.enum.input_modifier",
@@ -597,7 +948,27 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "LEFT_SHIFT",
+        "RIGHT_SHIFT",
+        "LEFT_CTRL",
+        "RIGHT_CTRL",
+        "LEFT_ALT",
+        "RIGHT_ALT",
+        "LEFT_CMD",
+        "RIGHT_CMD",
+        "NUM_LOCK",
+        "CAPS_LOCK",
+        "SCROLL_LOCK",
+        "ALT_GR",
+        "ANY_SHIFT",
+        "ANY_CTRL",
+        "ANY_ALT",
+        "ANY_CMD",
+        "NONE",
+        "NUM_MODIFIERS"
+      ]
     },
     {
       "id": "unigine.enum.input_mouse_button",
@@ -607,7 +978,19 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "UNKNOWN",
+        "LEFT",
+        "MIDDLE",
+        "RIGHT",
+        "DCLICK",
+        "AUX_0",
+        "AUX_1",
+        "AUX_2",
+        "AUX_3",
+        "MOUSE_NUM_BUTTONS"
+      ]
     },
     {
       "id": "unigine.enum.render_camera_mode",
@@ -617,7 +1000,11 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "CLASSIC",
+        "PHYSICALLY_BASED"
+      ]
     },
     {
       "id": "unigine.enum.render_render_dlss_mode",
@@ -627,7 +1014,14 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "ULTRA_PERFORMANCE",
+        "MAX_PERFORMANCE",
+        "BALANCED",
+        "MAX_QUALITY",
+        "DLAA"
+      ]
     },
     {
       "id": "unigine.enum.render_render_dlss_preset",
@@ -637,7 +1031,21 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "DEFAULT",
+        "A",
+        "B",
+        "C",
+        "D",
+        "E",
+        "F",
+        "G",
+        "H",
+        "I",
+        "J",
+        "K"
+      ]
     },
     {
       "id": "unigine.enum.render_dof_sampling_mode",
@@ -647,7 +1055,11 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "CONSTANT_PATTERN",
+        "JITTER"
+      ]
     },
     {
       "id": "unigine.enum.render_render_dynamic_resolution_dimension",
@@ -657,7 +1069,12 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "UNIFORM",
+        "HORIZONTAL",
+        "VERTICAL"
+      ]
     },
     {
       "id": "unigine.enum.render_ggx_mipmaps_quality",
@@ -667,7 +1084,13 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "LOW",
+        "MEDIUM",
+        "HIGH",
+        "ULTRA"
+      ]
     },
     {
       "id": "unigine.enum.render_exposure_mode",
@@ -677,7 +1100,13 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "DISABLED",
+        "LOGARITHMIC",
+        "QUADRATIC",
+        "CURVE_BASED"
+      ]
     },
     {
       "id": "unigine.enum.render_render_fsr_mode",
@@ -687,7 +1116,15 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "ULTRA_PERFORMANCE",
+        "PERFORMANCE",
+        "BALANCED",
+        "QUALITY",
+        "NATIVE_AA",
+        "CUSTOM"
+      ]
     },
     {
       "id": "unigine.enum.render_materials_quality",
@@ -697,7 +1134,12 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "LOW",
+        "MEDIUM",
+        "HIGH"
+      ]
     },
     {
       "id": "unigine.enum.render_render_pssr_mode",
@@ -707,7 +1149,15 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "ULTRA_PERFORMANCE",
+        "MAX_PERFORMANCE",
+        "BALANCED",
+        "MAX_QUALITY",
+        "AA",
+        "RENDER_PSSR_NUM_MODES"
+      ]
     },
     {
       "id": "unigine.enum.render_shaders_compile_mode",
@@ -717,7 +1167,11 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "ASYNC",
+        "FORCE"
+      ]
     },
     {
       "id": "unigine.enum.render_shading_quality",
@@ -727,7 +1181,12 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "LOW",
+        "MEDIUM",
+        "HIGH"
+      ]
     },
     {
       "id": "unigine.enum.render_show_immovable",
@@ -737,7 +1196,12 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "DISABLED",
+        "OPTION_ENABLED",
+        "OPTION_DISABLED"
+      ]
     },
     {
       "id": "unigine.enum.render_show_lighting_mode",
@@ -747,7 +1211,13 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "DISABLED",
+        "STATIC",
+        "DYNAMIC",
+        "ADVANCED"
+      ]
     },
     {
       "id": "unigine.enum.render_show_quad_overdraw_display_mode",
@@ -757,7 +1227,11 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "GRADIENT",
+        "DISCRETE_THRESHOLD"
+      ]
     },
     {
       "id": "unigine.enum.render_show_quad_overdraw_passes",
@@ -767,7 +1241,12 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "ALL",
+        "GEOMETRY",
+        "GEOMETRY_WITHOUT_DEPTH_PRE_PASS"
+      ]
     },
     {
       "id": "unigine.enum.render_show_texture_resolution",
@@ -777,7 +1256,12 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "DISABLED",
+        "BY_MAX_PIXEL_COUNT",
+        "BY_SCREEN_SIZE"
+      ]
     },
     {
       "id": "unigine.enum.render_show_texture_resolution_streaming_accounting",
@@ -787,7 +1271,12 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "MODE_ACTUAL",
+        "MODE_REQUESTED",
+        "MODE_SOURCE"
+      ]
     },
     {
       "id": "unigine.enum.render_show_texture_resolution_uv",
@@ -797,7 +1286,11 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "MODE_0",
+        "MODE_1"
+      ]
     },
     {
       "id": "unigine.enum.render_show_vertex_color",
@@ -807,7 +1300,15 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "DISABLED",
+        "RED",
+        "GREEN",
+        "BLUE",
+        "ALPHA",
+        "RGB"
+      ]
     },
     {
       "id": "unigine.enum.render_show_vertex_density_mode",
@@ -817,7 +1318,11 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "DISCRETE_THRESHOLD",
+        "GRADIENT"
+      ]
     },
     {
       "id": "unigine.enum.render_streaming_mode",
@@ -827,7 +1332,11 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "ASYNC",
+        "FORCE"
+      ]
     },
     {
       "id": "unigine.enum.render_streaming_igpu_vram_mode",
@@ -837,7 +1346,12 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "SYSTEM",
+        "SIZE",
+        "BALANCE"
+      ]
     },
     {
       "id": "unigine.enum.render_streaming_meshes_prefetch",
@@ -847,7 +1361,11 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "DISABLE",
+        "RADIUS"
+      ]
     },
     {
       "id": "unigine.enum.render_streaming_vram_budget",
@@ -857,7 +1375,12 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "SYSTEM",
+        "DRIVER",
+        "FULL_GPU_MEMORY"
+      ]
     },
     {
       "id": "unigine.enum.render_tonemapper",
@@ -867,7 +1390,14 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "FILMIC",
+        "ACES",
+        "MIX_ACES_WITH_REINHARD",
+        "REINHARD",
+        "REINHARD_LUMA_BASED"
+      ]
     },
     {
       "id": "unigine.enum.render_render_upscale_mode",
@@ -877,7 +1407,13 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "NONE",
+        "FSR",
+        "DLSS",
+        "PSSR"
+      ]
     },
     {
       "id": "unigine.enum.render_render_upscale_order",
@@ -887,7 +1423,13 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "BEFORE_POST_EFFECTS",
+        "AFTER_ADAPTATION_COLOR",
+        "BEFORE_TAA",
+        "AFTER_POST_EFFECTS"
+      ]
     },
     {
       "id": "unigine.enum.render_render_vr_emulation_mode",
@@ -897,7 +1439,26 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "DISABLED",
+        "VIVE",
+        "VIVE_PRO",
+        "VIVE_PRO_2",
+        "VIVE_FOCUS_3",
+        "VIVE_FOCUS_VISION",
+        "VIVE_XR_ELITE",
+        "OCULUS_RIFT",
+        "QUEST_2",
+        "QUEST_3S",
+        "QUEST_3",
+        "QUEST_PRO",
+        "PICO_4",
+        "VALVE_INDEX",
+        "VARJO_VR_3",
+        "VARJO_VR_4",
+        "RENDER_VR_EMULATION_NUM_MODES"
+      ]
     },
     {
       "id": "unigine.enum.render_vsync",
@@ -907,7 +1468,12 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "DISABLE",
+        "STRICT",
+        "ADAPTIVE"
+      ]
     },
     {
       "id": "unigine.enum.render_viewport_mode",
@@ -917,7 +1483,25 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "DEFAULT",
+        "PANORAMA_CURVED_180",
+        "PANORAMA_CURVED_360",
+        "PANORAMA_LINEAR_180",
+        "PANORAMA_LINEAR_360",
+        "PANORAMA_FISHEYE_ORTHOGRAPHIC",
+        "PANORAMA_FISHEYE_EQUDISTANT",
+        "PANORAMA_FISHEYE_STEREOGRAPHIC",
+        "PANORAMA_FISHEYE_EQUISOLID",
+        "PANORAMA_FISHEYE_KANNALA_BRANDT",
+        "STEREO_ANAGLYPH",
+        "STEREO_INTERLACED",
+        "STEREO_HORIZONTAL",
+        "STEREO_VERTICAL",
+        "STEREO_SEPARATE",
+        "STEREO_REPLICATE"
+      ]
     },
     {
       "id": "unigine.enum.render_render_parameter",
@@ -927,7 +1511,18 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "FLOAT",
+        "FLOAT2",
+        "FLOAT3",
+        "FLOAT4",
+        "INT",
+        "INT2",
+        "INT3",
+        "INT4",
+        "BOOL"
+      ]
     },
     {
       "id": "unigine.enum.visualizer_mode",
@@ -937,7 +1532,12 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "DISABLED",
+        "ENABLED_DEPTH_TEST_ENABLED",
+        "ENABLED_DEPTH_TEST_DISABLED"
+      ]
     },
     {
       "id": "unigine.enum.material_transparent_order",
@@ -947,7 +1547,12 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "BEFORE_SSR",
+        "BEFORE_POST",
+        "AFTER_POST"
+      ]
     },
     {
       "id": "unigine.enum.material_data_type",
@@ -957,7 +1562,14 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "OPTION",
+        "STATE",
+        "PARAMETER",
+        "TEXTURE",
+        "GROUP"
+      ]
     },
     {
       "id": "unigine.enum.material_widget",
@@ -967,7 +1579,27 @@
       "colorHex": "#84A2E8",
       "isExec": false,
       "isWildcard": false,
-      "valueEditorKind": "enum"
+      "valueEditorKind": "enum",
+      "enumValues": [
+        "EDIT_INT",
+        "EDIT_INT2",
+        "EDIT_INT3",
+        "EDIT_INT4",
+        "EDIT_FLOAT",
+        "EDIT_FLOAT2",
+        "EDIT_FLOAT3",
+        "EDIT_FLOAT4",
+        "TOGGLE",
+        "COMBOBOX",
+        "TEXTURE_ASSET",
+        "TEXTURE_RAMP",
+        "ACCORDION",
+        "SLIDER",
+        "COLOR",
+        "UV",
+        "MASK24",
+        "MASK32"
+      ]
     }
   ],
   "nodes": [
@@ -28678,6 +29310,162 @@
       }
     },
     {
+      "id": "api.unigine.camera.get_direction_from_screen_2",
+      "title": "Get Direction From Screen (Screen x, Screen y, Aspect)",
+      "category": "UNIGINE/Camera",
+      "headerColorHex": "#7D5124",
+      "isPure": false,
+      "isEntryPoint": false,
+      "pins": [
+        {
+          "id": "exec",
+          "displayName": "Exec",
+          "direction": "in",
+          "kind": "exec",
+          "typeId": "core.exec",
+          "allowMultipleConnections": true
+        },
+        {
+          "id": "target",
+          "displayName": "Target",
+          "direction": "in",
+          "kind": "data",
+          "typeId": "unigine.camera",
+          "allowMultipleConnections": false
+        },
+        {
+          "id": "screen_x",
+          "displayName": "Screen x",
+          "direction": "in",
+          "kind": "data",
+          "typeId": "core.float",
+          "allowMultipleConnections": false
+        },
+        {
+          "id": "screen_y",
+          "displayName": "Screen y",
+          "direction": "in",
+          "kind": "data",
+          "typeId": "core.float",
+          "allowMultipleConnections": false
+        },
+        {
+          "id": "aspect",
+          "displayName": "Aspect",
+          "direction": "in",
+          "kind": "data",
+          "typeId": "core.float",
+          "allowMultipleConnections": false
+        },
+        {
+          "id": "exec",
+          "displayName": "Exec",
+          "direction": "out",
+          "kind": "exec",
+          "typeId": "core.exec",
+          "allowMultipleConnections": false
+        },
+        {
+          "id": "p0",
+          "displayName": "P0",
+          "direction": "out",
+          "kind": "data",
+          "typeId": "unigine.vec3",
+          "allowMultipleConnections": true
+        },
+        {
+          "id": "p1",
+          "displayName": "P1",
+          "direction": "out",
+          "kind": "data",
+          "typeId": "unigine.vec3",
+          "allowMultipleConnections": true
+        }
+      ],
+      "binding": {
+        "kind": "stmt",
+        "templateText": "({target}).GetDirectionFromScreen(out Vec3 {out:p0}, out Vec3 {out:p1}, {screen_x}, {screen_y}, {aspect});"
+      }
+    },
+    {
+      "id": "api.unigine.camera.get_screen_position",
+      "title": "Get Screen Position",
+      "category": "UNIGINE/Camera",
+      "headerColorHex": "#7D5124",
+      "isPure": false,
+      "isEntryPoint": false,
+      "pins": [
+        {
+          "id": "exec",
+          "displayName": "Exec",
+          "direction": "in",
+          "kind": "exec",
+          "typeId": "core.exec",
+          "allowMultipleConnections": true
+        },
+        {
+          "id": "target",
+          "displayName": "Target",
+          "direction": "in",
+          "kind": "data",
+          "typeId": "unigine.camera",
+          "allowMultipleConnections": false
+        },
+        {
+          "id": "point",
+          "displayName": "Point",
+          "direction": "in",
+          "kind": "data",
+          "typeId": "unigine.vec3",
+          "allowMultipleConnections": false
+        },
+        {
+          "id": "aspect",
+          "displayName": "Aspect",
+          "direction": "in",
+          "kind": "data",
+          "typeId": "core.float",
+          "allowMultipleConnections": false
+        },
+        {
+          "id": "exec",
+          "displayName": "Exec",
+          "direction": "out",
+          "kind": "exec",
+          "typeId": "core.exec",
+          "allowMultipleConnections": false
+        },
+        {
+          "id": "result",
+          "displayName": "Result",
+          "direction": "out",
+          "kind": "data",
+          "typeId": "core.int",
+          "allowMultipleConnections": true
+        },
+        {
+          "id": "screen_x",
+          "displayName": "Screen x",
+          "direction": "out",
+          "kind": "data",
+          "typeId": "core.float",
+          "allowMultipleConnections": true
+        },
+        {
+          "id": "screen_y",
+          "displayName": "Screen y",
+          "direction": "out",
+          "kind": "data",
+          "typeId": "core.float",
+          "allowMultipleConnections": true
+        }
+      ],
+      "binding": {
+        "kind": "stmt",
+        "templateText": "int {out:result} = ({target}).GetScreenPosition(out float {out:screen_x}, out float {out:screen_y}, {point}, {aspect});"
+      }
+    },
+    {
       "id": "api.unigine.camera.get_scriptable_material",
       "title": "Get Scriptable Material",
       "category": "UNIGINE/Camera",
@@ -31008,6 +31796,76 @@
       }
     },
     {
+      "id": "api.unigine.player.get_direction_from_main_window_2",
+      "title": "Get Direction From Main Window (Mouse x, Mouse y)",
+      "category": "UNIGINE/Player",
+      "headerColorHex": "#7D5124",
+      "isPure": false,
+      "isEntryPoint": false,
+      "pins": [
+        {
+          "id": "exec",
+          "displayName": "Exec",
+          "direction": "in",
+          "kind": "exec",
+          "typeId": "core.exec",
+          "allowMultipleConnections": true
+        },
+        {
+          "id": "target",
+          "displayName": "Target",
+          "direction": "in",
+          "kind": "data",
+          "typeId": "unigine.player",
+          "allowMultipleConnections": false
+        },
+        {
+          "id": "mouse_x",
+          "displayName": "Mouse x",
+          "direction": "in",
+          "kind": "data",
+          "typeId": "core.int",
+          "allowMultipleConnections": false
+        },
+        {
+          "id": "mouse_y",
+          "displayName": "Mouse y",
+          "direction": "in",
+          "kind": "data",
+          "typeId": "core.int",
+          "allowMultipleConnections": false
+        },
+        {
+          "id": "exec",
+          "displayName": "Exec",
+          "direction": "out",
+          "kind": "exec",
+          "typeId": "core.exec",
+          "allowMultipleConnections": false
+        },
+        {
+          "id": "p0",
+          "displayName": "P0",
+          "direction": "out",
+          "kind": "data",
+          "typeId": "unigine.vec3",
+          "allowMultipleConnections": true
+        },
+        {
+          "id": "p1",
+          "displayName": "P1",
+          "direction": "out",
+          "kind": "data",
+          "typeId": "unigine.vec3",
+          "allowMultipleConnections": true
+        }
+      ],
+      "binding": {
+        "kind": "stmt",
+        "templateText": "({target}).GetDirectionFromMainWindow(out Vec3 {out:p0}, out Vec3 {out:p1}, {mouse_x}, {mouse_y});"
+      }
+    },
+    {
       "id": "api.unigine.player.get_direction_from_screen",
       "title": "Get Direction From Screen",
       "category": "UNIGINE/Player",
@@ -31100,6 +31958,162 @@
       "binding": {
         "kind": "stmt",
         "templateText": "vec3 {out:result} = ({target}).GetDirectionFromScreen({mouse_x}, {mouse_y}, {screen_x}, {screen_y}, {screen_width}, {screen_height});"
+      }
+    },
+    {
+      "id": "api.unigine.player.get_main_window_position",
+      "title": "Get Main Window Position",
+      "category": "UNIGINE/Player",
+      "headerColorHex": "#7D5124",
+      "isPure": false,
+      "isEntryPoint": false,
+      "pins": [
+        {
+          "id": "exec",
+          "displayName": "Exec",
+          "direction": "in",
+          "kind": "exec",
+          "typeId": "core.exec",
+          "allowMultipleConnections": true
+        },
+        {
+          "id": "target",
+          "displayName": "Target",
+          "direction": "in",
+          "kind": "data",
+          "typeId": "unigine.player",
+          "allowMultipleConnections": false
+        },
+        {
+          "id": "point",
+          "displayName": "Point",
+          "direction": "in",
+          "kind": "data",
+          "typeId": "unigine.vec3",
+          "allowMultipleConnections": false
+        },
+        {
+          "id": "exec",
+          "displayName": "Exec",
+          "direction": "out",
+          "kind": "exec",
+          "typeId": "core.exec",
+          "allowMultipleConnections": false
+        },
+        {
+          "id": "result",
+          "displayName": "Result",
+          "direction": "out",
+          "kind": "data",
+          "typeId": "core.int",
+          "allowMultipleConnections": true
+        },
+        {
+          "id": "x",
+          "displayName": "X",
+          "direction": "out",
+          "kind": "data",
+          "typeId": "core.int",
+          "allowMultipleConnections": true
+        },
+        {
+          "id": "y",
+          "displayName": "Y",
+          "direction": "out",
+          "kind": "data",
+          "typeId": "core.int",
+          "allowMultipleConnections": true
+        }
+      ],
+      "binding": {
+        "kind": "stmt",
+        "templateText": "int {out:result} = ({target}).GetMainWindowPosition(out int {out:x}, out int {out:y}, {point});"
+      }
+    },
+    {
+      "id": "api.unigine.player.get_screen_position",
+      "title": "Get Screen Position",
+      "category": "UNIGINE/Player",
+      "headerColorHex": "#7D5124",
+      "isPure": false,
+      "isEntryPoint": false,
+      "pins": [
+        {
+          "id": "exec",
+          "displayName": "Exec",
+          "direction": "in",
+          "kind": "exec",
+          "typeId": "core.exec",
+          "allowMultipleConnections": true
+        },
+        {
+          "id": "target",
+          "displayName": "Target",
+          "direction": "in",
+          "kind": "data",
+          "typeId": "unigine.player",
+          "allowMultipleConnections": false
+        },
+        {
+          "id": "point",
+          "displayName": "Point",
+          "direction": "in",
+          "kind": "data",
+          "typeId": "unigine.vec3",
+          "allowMultipleConnections": false
+        },
+        {
+          "id": "screen_width",
+          "displayName": "Screen width",
+          "direction": "in",
+          "kind": "data",
+          "typeId": "core.int",
+          "allowMultipleConnections": false
+        },
+        {
+          "id": "screen_height",
+          "displayName": "Screen height",
+          "direction": "in",
+          "kind": "data",
+          "typeId": "core.int",
+          "allowMultipleConnections": false
+        },
+        {
+          "id": "exec",
+          "displayName": "Exec",
+          "direction": "out",
+          "kind": "exec",
+          "typeId": "core.exec",
+          "allowMultipleConnections": false
+        },
+        {
+          "id": "result",
+          "displayName": "Result",
+          "direction": "out",
+          "kind": "data",
+          "typeId": "core.int",
+          "allowMultipleConnections": true
+        },
+        {
+          "id": "x",
+          "displayName": "X",
+          "direction": "out",
+          "kind": "data",
+          "typeId": "core.int",
+          "allowMultipleConnections": true
+        },
+        {
+          "id": "y",
+          "displayName": "Y",
+          "direction": "out",
+          "kind": "data",
+          "typeId": "core.int",
+          "allowMultipleConnections": true
+        }
+      ],
+      "binding": {
+        "kind": "stmt",
+        "templateText": "int {out:result} = ({target}).GetScreenPosition(out int {out:x}, out int {out:y}, {point}, {screen_width}, {screen_height});"
       }
     },
     {
@@ -98807,6 +99821,84 @@
       "binding": {
         "kind": "stmt",
         "templateText": "Render.BeginDebugGroup({name});"
+      }
+    },
+    {
+      "id": "api.unigine.render.calculate_engine_render_resolution",
+      "title": "Calculate Engine Render Resolution",
+      "category": "UNIGINE/Render",
+      "headerColorHex": "#7D5124",
+      "isPure": false,
+      "isEntryPoint": false,
+      "pins": [
+        {
+          "id": "exec",
+          "displayName": "Exec",
+          "direction": "in",
+          "kind": "exec",
+          "typeId": "core.exec",
+          "allowMultipleConnections": true
+        },
+        {
+          "id": "render_mode",
+          "displayName": "Render mode",
+          "direction": "in",
+          "kind": "data",
+          "typeId": "core.int",
+          "allowMultipleConnections": false
+        },
+        {
+          "id": "skip_flags",
+          "displayName": "Skip flags",
+          "direction": "in",
+          "kind": "data",
+          "typeId": "core.int",
+          "allowMultipleConnections": false
+        },
+        {
+          "id": "viewport_size",
+          "displayName": "Viewport size",
+          "direction": "in",
+          "kind": "data",
+          "typeId": "unigine.ivec2",
+          "allowMultipleConnections": false
+        },
+        {
+          "id": "exec",
+          "displayName": "Exec",
+          "direction": "out",
+          "kind": "exec",
+          "typeId": "core.exec",
+          "allowMultipleConnections": false
+        },
+        {
+          "id": "min_resolution",
+          "displayName": "Min resolution",
+          "direction": "out",
+          "kind": "data",
+          "typeId": "unigine.ivec2",
+          "allowMultipleConnections": true
+        },
+        {
+          "id": "max_resolution",
+          "displayName": "Max resolution",
+          "direction": "out",
+          "kind": "data",
+          "typeId": "unigine.ivec2",
+          "allowMultipleConnections": true
+        },
+        {
+          "id": "frame_render_resolution",
+          "displayName": "Frame render resolution",
+          "direction": "out",
+          "kind": "data",
+          "typeId": "unigine.ivec2",
+          "allowMultipleConnections": true
+        }
+      ],
+      "binding": {
+        "kind": "stmt",
+        "templateText": "Render.CalculateEngineRenderResolution({render_mode}, {skip_flags}, {viewport_size}, out ivec2 {out:min_resolution}, out ivec2 {out:max_resolution}, out ivec2 {out:frame_render_resolution});"
       }
     },
     {

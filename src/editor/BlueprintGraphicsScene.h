@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../core/TypeSystem.h"
+
 #include <QtNodes/BasicGraphicsScene>
 #include <QtNodes/Definitions>
 
@@ -38,6 +40,7 @@ public:
 	std::vector<quint64> selectedCommentIds() const;
 	void selectCommentBox(quint64 commentId);
 	void deleteSelectedCommentBoxes();
+	bool isRebuildingPorts() const { return m_rebuildingPorts; }
 
 Q_SIGNALS:
 	void commentBoxSelected(quint64 commentId);
@@ -57,13 +60,17 @@ private:
 		const QString &descriptorId,
 		const QString &variableId,
 		const QString &graphId,
+		const QString &dispatcherId,
 		const QPointF &scenePos,
 		QtNodes::NodeId srcNodeId,
 		QtNodes::PortType srcPortType,
-		QtNodes::PortIndex srcPortIndex);
+		QtNodes::PortIndex srcPortIndex,
+		const Core::TypeId &fromOutType);
 
 	BlueprintGraphModel &m_bpModel;
 	QHash<quint64, QPointer<CommentBoxGraphicsItem>> m_commentItems;
+	QtNodes::NodeId m_pendingReselectNodeId = QtNodes::InvalidNodeId;
+	bool m_rebuildingPorts = false;
 };
 
 } // namespace LogicGraph::Editor

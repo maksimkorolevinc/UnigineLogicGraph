@@ -1,5 +1,6 @@
 #include "CSharpComponentBackend.h"
 
+#include <QJsonArray>
 #include <QRegularExpression>
 #include <QSet>
 #include <QStringList>
@@ -107,6 +108,33 @@ bool isNodeInstancePure(
 	return desc.isPure;
 }
 
+bool isLatentExecOutput(
+	const Core::NodeInstance &node,
+	const Core::NodeDescriptor *desc,
+	const QString &pinId)
+{
+	if (node.descriptorId == QStringLiteral("core.time.delay") ||
+		node.descriptorId == QStringLiteral("core.time.retriggerable_delay"))
+	{
+		return pinId == QStringLiteral("completed");
+	}
+	if (node.descriptorId == QStringLiteral("core.time.set_timer"))
+		return pinId == QStringLiteral("on_tick");
+	if (node.descriptorId == QStringLiteral("core.event.bind_dispatcher") ||
+		(desc && desc->binding.kind == QStringLiteral("event_bind")))
+	{
+		return pinId == QStringLiteral("on_event");
+	}
+	return false;
+}
+
+bool emitEventBindNode(
+	CSharpEmitContext &ctx,
+	const Core::NodeInstance &node,
+	const Core::NodeDescriptor &desc,
+	const QString &enteredPinId,
+	bool isDispatcher);
+
 class CompilerSession final : public CSharpEmitContext
 {
 public:
@@ -118,7 +146,15 @@ public:
 		const CSharpNodeEmitterRegistry &emitters,
 		std::vector<CompileDiagnostic> &diagnostics,
 		std::vector<std::pair<QString, QString>> &extraFields,
-		QSet<QString> &emittedFieldKeys)
+		QSet<QString> &emittedFieldKeys,
+		QStringList &extraUsings,
+		QSet<QString> &seenUsings,
+		std::vector<QStringList> &helperMethods,
+		QSet<QString> &emittedHelperKeys,
+		std::vector<QStringList> &timerTickBlocks,
+		QSet<QString> &emittedTimerTickKeys,
+		std::vector<QStringList> &shutdownBlocks,
+		QSet<QString> &emittedShutdownKeys)
 		: m_doc(doc)
 		, m_graph(graph)
 		, m_types(types)
@@ -127,6 +163,14 @@ public:
 		, m_diagnostics(diagnostics)
 		, m_extraFields(extraFields)
 		, m_emittedFieldKeys(emittedFieldKeys)
+		, m_extraUsings(extraUsings)
+		, m_seenUsings(seenUsings)
+		, m_helperMethods(helperMethods)
+		, m_emittedHelperKeys(emittedHelperKeys)
+		, m_timerTickBlocks(timerTickBlocks)
+		, m_emittedTimerTickKeys(emittedTimerTickKeys)
+		, m_shutdownBlocks(shutdownBlocks)
+		, m_emittedShutdownKeys(emittedShutdownKeys)
 	{
 		pushScope();
 	}
@@ -207,12 +251,12 @@ public:
 		pushScope();
 	}
 
-	void closeBlock() override
+	void closeBlock(const QString &suffix = {}) override
 	{
 		popScope();
 		if (m_indentLevel > 0)
 			--m_indentLevel;
-		addLine(QStringLiteral("}"));
+		addLine(QStringLiteral("}") + suffix);
 	}
 
 	std::pair<quint64, QString> nextExecTarget(quint64 nodeId, const QString &outExecPinId) const override
@@ -251,6 +295,64 @@ public:
 			}
 		}
 		return bestNode;
+	}
+
+	quint64 findMultiMergeNode(const std::vector<quint64> &branchStarts) const override
+	{
+		if (branchStarts.size() < 2)
+			return 0;
+		for (quint64 s : branchStarts)
+		{
+			if (s == 0)
+				return 0;
+		}
+
+		std::vector<std::unordered_map<quint64, int>> dists;
+		dists.reserve(branchStarts.size());
+		for (quint64 s : branchStarts)
+			dists.push_back(collectReachableExecDistances(s));
+
+		quint64 bestNode = 0;
+		int bestTotalDist = std::numeric_limits<int>::max();
+		int bestDist0 = std::numeric_limits<int>::max();
+
+		for (const auto &[id, d0] : dists.front())
+		{
+			bool allReach = true;
+			int total = d0;
+			for (size_t k = 1; k < dists.size(); ++k)
+			{
+				const auto it = dists[k].find(id);
+				if (it == dists[k].end())
+				{
+					allReach = false;
+					break;
+				}
+				total += it->second;
+			}
+			if (allReach && (total < bestTotalDist || (total == bestTotalDist && d0 < bestDist0)))
+			{
+				bestTotalDist = total;
+				bestDist0 = d0;
+				bestNode = id;
+			}
+		}
+		return bestNode;
+	}
+
+	bool lastLineIsTerminator() const override
+	{
+		for (int i = m_lines.size() - 1; i >= 0; --i)
+		{
+			const QString trimmed = m_lines[i].trimmed();
+			if (trimmed.isEmpty())
+				continue;
+			return trimmed == QStringLiteral("return;") ||
+				trimmed.startsWith(QStringLiteral("return ")) ||
+				trimmed == QStringLiteral("break;") ||
+				trimmed == QStringLiteral("continue;");
+		}
+		return false;
 	}
 
 	void emitFromExecPin(quint64 nodeId, const QString &outExecPinId, quint64 stopAtNodeId = 0) override
@@ -323,6 +425,18 @@ public:
 				curId = nextId;
 				curInPin = nextPin;
 			}
+			else if (desc->binding.kind == QStringLiteral("event_bind"))
+			{
+				if (!emitEventBindNode(*this, *node, *desc, curInPin, false))
+					break;
+				if (curInPin == QStringLiteral("unbind"))
+					break;
+				const auto pins = m_doc.resolveNodePins(*node, m_catalog, &m_graph);
+				const QString nextOutPin = firstExecOutPinId(pins);
+				const auto [nextId, nextPin] = nextExecTarget(curId, nextOutPin);
+				curId = nextId;
+				curInPin = nextPin;
+			}
 			else if (desc->binding.kind == QStringLiteral("stmt"))
 			{
 				emitStatementNode(*node, *desc);
@@ -350,6 +464,46 @@ public:
 		m_emittedFieldKeys.insert(fieldKey);
 		m_extraFields.push_back({fieldKey, declarationLine});
 	}
+
+	void requireUsing(const QString &usingNamespace) override
+	{
+		if (usingNamespace.isEmpty() || m_seenUsings.contains(usingNamespace))
+			return;
+		m_seenUsings.insert(usingNamespace);
+		m_extraUsings << usingNamespace;
+	}
+
+	void requireHelperMethod(const QString &helperKey, const QStringList &methodLines) override
+	{
+		if (m_emittedHelperKeys.contains(helperKey))
+			return;
+		m_emittedHelperKeys.insert(helperKey);
+		m_helperMethods.push_back(methodLines);
+	}
+
+	void requireTimerTickBlock(const QString &tickKey, const QStringList &blockLines) override
+	{
+		if (m_emittedTimerTickKeys.contains(tickKey))
+			return;
+		m_emittedTimerTickKeys.insert(tickKey);
+		m_timerTickBlocks.push_back(blockLines);
+	}
+
+	void requireShutdownBlock(const QString &shutdownKey, const QStringList &blockLines) override
+	{
+		if (m_emittedShutdownKeys.contains(shutdownKey))
+			return;
+		m_emittedShutdownKeys.insert(shutdownKey);
+		m_shutdownBlocks.push_back(blockLines);
+	}
+
+	void enterCallbackScope() override { ++m_callbackDepth; }
+	void leaveCallbackScope() override
+	{
+		if (m_callbackDepth > 0)
+			--m_callbackDepth;
+	}
+	bool inCallbackScope() const override { return m_callbackDepth > 0; }
 
 	void addDiagnostic(DiagnosticSeverity severity, quint64 nodeId, const QString &message, const QString &pinId = {}) override
 	{
@@ -573,10 +727,13 @@ private:
 			const Core::NodeInstance *node = m_graph.findNode(u);
 			if (!node)
 				continue;
+			const Core::NodeDescriptor *desc = m_catalog.findNode(node->descriptorId);
 			const auto pins = m_doc.resolveNodePins(*node, m_catalog, &m_graph);
 			for (const Core::PinDescriptor &p : pins)
 			{
 				if (p.direction != Core::PinDirection::Out || p.kind != Core::PinKind::Exec)
+					continue;
+				if (isLatentExecOutput(*node, desc, p.id))
 					continue;
 				for (const Core::Wire *w : m_graph.outgoingWires(u, p.id))
 				{
@@ -599,10 +756,19 @@ private:
 	std::vector<CompileDiagnostic> &m_diagnostics;
 	std::vector<std::pair<QString, QString>> &m_extraFields;
 	QSet<QString> &m_emittedFieldKeys;
+	QStringList &m_extraUsings;
+	QSet<QString> &m_seenUsings;
+	std::vector<QStringList> &m_helperMethods;
+	QSet<QString> &m_emittedHelperKeys;
+	std::vector<QStringList> &m_timerTickBlocks;
+	QSet<QString> &m_emittedTimerTickKeys;
+	std::vector<QStringList> &m_shutdownBlocks;
+	QSet<QString> &m_emittedShutdownKeys;
 	std::vector<ScopeFrame> m_scopes;
 	std::unordered_set<quint64> m_activePureEval;
 	QStringList m_lines;
 	int m_indentLevel = 0;
+	int m_callbackDepth = 0;
 };
 
 QString sanitizeCompareOperator(const QString &rawOp, const QString &fallback)
@@ -655,6 +821,384 @@ void emitConditionalFork(
 
 	if (mergeId != 0 && mergeId != stopAtNodeId)
 		ctx.emitSubChain(mergeId, QStringLiteral("exec"), stopAtNodeId);
+}
+
+struct SwitchCaseSpec
+{
+	QString pinId;
+	QString csharpLiteral;
+};
+
+void emitSwitchBlock(
+	CSharpEmitContext &ctx,
+	const Core::NodeInstance &node,
+	const QString &selectorExpr,
+	const std::vector<SwitchCaseSpec> &cases,
+	quint64 defId,
+	const QString &defPin,
+	quint64 stopAtNodeId)
+{
+	std::vector<quint64> branchStarts;
+	branchStarts.reserve(cases.size() + 1);
+	bool allWired = (defId != 0);
+	for (const SwitchCaseSpec &c : cases)
+	{
+		const auto [tid, tpin] = ctx.nextExecTarget(node.id, c.pinId);
+		Q_UNUSED(tpin);
+		if (tid == 0)
+			allWired = false;
+		else
+			branchStarts.push_back(tid);
+	}
+	if (defId != 0)
+		branchStarts.push_back(defId);
+
+	const quint64 mergeId = allWired ? ctx.findMultiMergeNode(branchStarts) : 0;
+	const quint64 branchStopId = (mergeId != 0) ? mergeId : stopAtNodeId;
+
+	ctx.openBlock(QStringLiteral("switch (%1)").arg(selectorExpr));
+	for (const SwitchCaseSpec &c : cases)
+	{
+		const auto [tid, tpin] = ctx.nextExecTarget(node.id, c.pinId);
+		ctx.openBlock(QStringLiteral("case %1:").arg(c.csharpLiteral));
+		if (tid != 0 && tid != branchStopId)
+			ctx.emitSubChain(tid, tpin, branchStopId);
+		if (!ctx.lastLineIsTerminator())
+			ctx.addLine(QStringLiteral("break;"));
+		ctx.closeBlock();
+	}
+
+	if (defId != 0 && defId != branchStopId)
+	{
+		ctx.openBlock(QStringLiteral("default:"));
+		ctx.emitSubChain(defId, defPin, branchStopId);
+		if (!ctx.lastLineIsTerminator())
+			ctx.addLine(QStringLiteral("break;"));
+		ctx.closeBlock();
+	}
+	else if (defId == 0)
+	{
+		ctx.openBlock(QStringLiteral("default:"));
+		ctx.addLine(QStringLiteral("break;"));
+		ctx.closeBlock();
+	}
+	ctx.closeBlock();
+
+	if (mergeId != 0 && mergeId != stopAtNodeId)
+		ctx.emitSubChain(mergeId, QStringLiteral("exec"), stopAtNodeId);
+}
+
+void emitDelayNode(
+	CSharpEmitContext &ctx,
+	const Core::NodeInstance &node,
+	const QString &enteredPinId,
+	bool retriggerable)
+{
+	const QString activeField = QStringLiteral("_delay_%1_active").arg(node.id);
+	const QString remField = QStringLiteral("_delay_%1_remaining").arg(node.id);
+	const QString cbField = QStringLiteral("_delay_%1_onComplete").arg(node.id);
+
+	ctx.requireField(activeField, QStringLiteral("private bool %1 = false;").arg(activeField));
+	ctx.requireField(remField, QStringLiteral("private float %1 = 0.0f;").arg(remField));
+	ctx.requireField(cbField, QStringLiteral("private Action %1 = null;").arg(cbField));
+
+	ctx.requireTimerTickBlock(QStringLiteral("delay_%1").arg(node.id), {
+		QStringLiteral("if (%1)").arg(activeField),
+		QStringLiteral("{"),
+		QStringLiteral("\t%1 -= _dt;").arg(remField),
+		QStringLiteral("\tif (%1 <= 0.0f)").arg(remField),
+		QStringLiteral("\t{"),
+		QStringLiteral("\t\t%1 = false;").arg(activeField),
+		QStringLiteral("\t\tAction _cb = %1;").arg(cbField),
+		QStringLiteral("\t\t%1 = null;").arg(cbField),
+		QStringLiteral("\t\t_cb?.Invoke();"),
+		QStringLiteral("\t}"),
+		QStringLiteral("}")
+	});
+
+	ctx.requireShutdownBlock(QStringLiteral("delay_%1").arg(node.id), {
+		QStringLiteral("%1 = false;").arg(activeField),
+		QStringLiteral("%1 = null;").arg(cbField)
+	});
+
+	if (enteredPinId == QStringLiteral("cancel"))
+	{
+		ctx.addLine(QStringLiteral("%1 = false;").arg(activeField));
+		ctx.addLine(QStringLiteral("%1 = null;").arg(cbField));
+		return;
+	}
+
+	const QString durExpr = ctx.resolveInput(node.id, QStringLiteral("duration"));
+	if (!retriggerable)
+		ctx.openBlock(QStringLiteral("if (!%1)").arg(activeField));
+
+	ctx.addLine(QStringLiteral("%1 = MathLib.Max(0.0f, %2);").arg(remField, durExpr));
+	ctx.openBlock(QStringLiteral("%1 = () =>").arg(cbField));
+	ctx.enterCallbackScope();
+	ctx.emitFromExecPin(node.id, QStringLiteral("completed"), 0);
+	ctx.leaveCallbackScope();
+	ctx.closeBlock(QStringLiteral(";"));
+	ctx.addLine(QStringLiteral("%1 = true;").arg(activeField));
+
+	if (!retriggerable)
+		ctx.closeBlock();
+}
+
+void ensureNamedTimerRuntime(CSharpEmitContext &ctx)
+{
+	ctx.requireUsing(QStringLiteral("System.Collections.Generic"));
+	ctx.requireField(
+		QStringLiteral("_lgTimers"),
+		QStringLiteral("private readonly List<_LgTimerEntry> _lgTimers = new List<_LgTimerEntry>();"));
+
+	ctx.requireHelperMethod(QStringLiteral("_lgTimerRuntime"), {
+		QStringLiteral("private sealed class _LgTimerEntry"),
+		QStringLiteral("{"),
+		QStringLiteral("\tpublic string Name;"),
+		QStringLiteral("\tpublic float Interval;"),
+		QStringLiteral("\tpublic float Elapsed;"),
+		QStringLiteral("\tpublic bool Looping;"),
+		QStringLiteral("\tpublic Action Callback;"),
+		QStringLiteral("}"),
+		QString(),
+		QStringLiteral("private void _SetLgTimer(string name, float interval, bool looping, Action callback)"),
+		QStringLiteral("{"),
+		QStringLiteral("\tif (string.IsNullOrEmpty(name))"),
+		QStringLiteral("\t\treturn;"),
+		QStringLiteral("\tfloat safeInterval = MathLib.Max(0.0f, interval);"),
+		QStringLiteral("\tfor (int i = 0; i < _lgTimers.Count; i++)"),
+		QStringLiteral("\t{"),
+		QStringLiteral("\t\tif (_lgTimers[i].Name == name)"),
+		QStringLiteral("\t\t{"),
+		QStringLiteral("\t\t\t_lgTimers[i].Interval = safeInterval;"),
+		QStringLiteral("\t\t\t_lgTimers[i].Elapsed = 0.0f;"),
+		QStringLiteral("\t\t\t_lgTimers[i].Looping = looping;"),
+		QStringLiteral("\t\t\t_lgTimers[i].Callback = callback;"),
+		QStringLiteral("\t\t\treturn;"),
+		QStringLiteral("\t\t}"),
+		QStringLiteral("\t}"),
+		QStringLiteral("\t_lgTimers.Add(new _LgTimerEntry { Name = name, Interval = safeInterval, Elapsed = 0.0f, Looping = looping, Callback = callback });"),
+		QStringLiteral("}"),
+		QString(),
+		QStringLiteral("private void _ClearLgTimer(string name)"),
+		QStringLiteral("{"),
+		QStringLiteral("\tif (string.IsNullOrEmpty(name))"),
+		QStringLiteral("\t\treturn;"),
+		QStringLiteral("\tfor (int i = _lgTimers.Count - 1; i >= 0; i--)"),
+		QStringLiteral("\t{"),
+		QStringLiteral("\t\tif (_lgTimers[i].Name == name)"),
+		QStringLiteral("\t\t\t_lgTimers.RemoveAt(i);"),
+		QStringLiteral("\t}"),
+		QStringLiteral("}"),
+		QString(),
+		QStringLiteral("private bool _IsLgTimerActive(string name)"),
+		QStringLiteral("{"),
+		QStringLiteral("\tif (string.IsNullOrEmpty(name))"),
+		QStringLiteral("\t\treturn false;"),
+		QStringLiteral("\tfor (int i = 0; i < _lgTimers.Count; i++)"),
+		QStringLiteral("\t{"),
+		QStringLiteral("\t\tif (_lgTimers[i].Name == name)"),
+		QStringLiteral("\t\t\treturn true;"),
+		QStringLiteral("\t}"),
+		QStringLiteral("\treturn false;"),
+		QStringLiteral("}")
+	});
+
+	ctx.requireTimerTickBlock(QStringLiteral("_lgNamedTimers"), {
+		QStringLiteral("if (_lgTimers.Count > 0)"),
+		QStringLiteral("{"),
+		QStringLiteral("\tList<Action> _due = null;"),
+		QStringLiteral("\tfor (int i = _lgTimers.Count - 1; i >= 0; i--)"),
+		QStringLiteral("\t{"),
+		QStringLiteral("\t\t_LgTimerEntry t = _lgTimers[i];"),
+		QStringLiteral("\t\tt.Elapsed += _dt;"),
+		QStringLiteral("\t\tif (t.Elapsed >= t.Interval)"),
+		QStringLiteral("\t\t{"),
+		QStringLiteral("\t\t\tif (t.Callback != null)"),
+		QStringLiteral("\t\t\t{"),
+		QStringLiteral("\t\t\t\tif (_due == null)"),
+		QStringLiteral("\t\t\t\t\t_due = new List<Action>();"),
+		QStringLiteral("\t\t\t\t_due.Add(t.Callback);"),
+		QStringLiteral("\t\t\t}"),
+		QStringLiteral("\t\t\tif (t.Looping)"),
+		QStringLiteral("\t\t\t\tt.Elapsed = t.Interval > 0.0f ? (t.Elapsed % t.Interval) : 0.0f;"),
+		QStringLiteral("\t\t\telse"),
+		QStringLiteral("\t\t\t\t_lgTimers.RemoveAt(i);"),
+		QStringLiteral("\t\t}"),
+		QStringLiteral("\t}"),
+		QStringLiteral("\tif (_due != null)"),
+		QStringLiteral("\t{"),
+		QStringLiteral("\t\tfor (int i = _due.Count - 1; i >= 0; i--)"),
+		QStringLiteral("\t\t\t_due[i]?.Invoke();"),
+		QStringLiteral("\t}"),
+		QStringLiteral("}")
+	});
+
+	ctx.requireShutdownBlock(QStringLiteral("_lgNamedTimers"), {
+		QStringLiteral("_lgTimers.Clear();")
+	});
+}
+
+bool emitEventBindNode(
+	CSharpEmitContext &ctx,
+	const Core::NodeInstance &node,
+	const Core::NodeDescriptor &desc,
+	const QString &enteredPinId,
+	bool isDispatcher)
+{
+	QString eventMember;
+	if (isDispatcher)
+	{
+		const QString dispRef = node.properties.value(QStringLiteral("dispatcherId")).toString();
+		const Core::EventDispatcherDecl *disp = ctx.document().findEventDispatcher(dispRef);
+		if (!disp)
+		{
+			ctx.addDiagnostic(
+				DiagnosticSeverity::Error,
+				node.id,
+				QStringLiteral("Bind Event Dispatcher references missing dispatcher '%1'").arg(dispRef));
+			return false;
+		}
+		eventMember = disp->name;
+	}
+	else
+	{
+		eventMember = desc.binding.templateText.trimmed();
+		if (eventMember.isEmpty())
+		{
+			ctx.addDiagnostic(
+				DiagnosticSeverity::Error,
+				node.id,
+				QStringLiteral("External event bind node '%1' is missing event name in templateText").arg(desc.id));
+			return false;
+		}
+	}
+
+	const auto pins = ctx.document().resolveNodePins(node, ctx.catalog(), &ctx.graph());
+	const Core::PinDescriptor *targetPin = findResolvedPin(pins, QStringLiteral("target"), Core::PinDirection::In);
+	const bool hasTarget = (targetPin != nullptr);
+	QString targetCsType = QStringLiteral("Component");
+	if (targetPin)
+	{
+		const Core::TypeDescriptor *ttd = ctx.types().findType(targetPin->typeId);
+		if (ttd && !ttd->csharpType.isEmpty())
+			targetCsType = ttd->csharpType;
+	}
+
+	struct EvParam
+	{
+		QString pinId;
+		QString csType;
+		QString localVar;
+	};
+	std::vector<EvParam> evParams;
+	int pIdx = 0;
+	for (const Core::PinDescriptor &p : pins)
+	{
+		if (p.direction == Core::PinDirection::Out && p.kind == Core::PinKind::Data)
+		{
+			const Core::TypeDescriptor *ptd = ctx.types().findType(p.typeId);
+			evParams.push_back({
+				p.id,
+				(ptd && !ptd->csharpType.isEmpty()) ? ptd->csharpType : QStringLiteral("object"),
+				QStringLiteral("_ev_%1_%2").arg(node.id).arg(pIdx++)
+			});
+		}
+	}
+
+	QStringList typeArgs;
+	QStringList lambdaParams;
+	for (const EvParam &ep : evParams)
+	{
+		typeArgs << ep.csType;
+		lambdaParams << QStringLiteral("%1 %2").arg(ep.csType, ep.localVar);
+	}
+	const QString delegateType = typeArgs.isEmpty()
+		? QStringLiteral("Action")
+		: QStringLiteral("Action<%1>").arg(typeArgs.join(QStringLiteral(", ")));
+	const QString handlerField = QStringLiteral("_evHandler_%1").arg(node.id);
+	const QString targetField = QStringLiteral("_evTarget_%1").arg(node.id);
+	ctx.requireField(handlerField, QStringLiteral("private %1 %2 = null;").arg(delegateType, handlerField));
+
+	if (hasTarget)
+	{
+		ctx.requireField(targetField, QStringLiteral("private %1 %2 = null;").arg(targetCsType, targetField));
+		ctx.requireShutdownBlock(QStringLiteral("ev_%1").arg(node.id), {
+			QStringLiteral("if (%1 != null && %2 != null)").arg(handlerField, targetField),
+			QStringLiteral("{"),
+			QStringLiteral("\t%1.%2 -= %3;").arg(targetField, eventMember, handlerField),
+			QStringLiteral("\t%1 = null;").arg(targetField),
+			QStringLiteral("\t%1 = null;").arg(handlerField),
+			QStringLiteral("}")
+		});
+
+		if (enteredPinId == QStringLiteral("unbind"))
+		{
+			ctx.openBlock(QStringLiteral("if (%1 != null && %2 != null)").arg(handlerField, targetField));
+			ctx.addLine(QStringLiteral("%1.%2 -= %3;").arg(targetField, eventMember, handlerField));
+			ctx.addLine(QStringLiteral("%1 = null;").arg(targetField));
+			ctx.addLine(QStringLiteral("%1 = null;").arg(handlerField));
+			ctx.closeBlock();
+		}
+		else
+		{
+			const QString targetExpr = ctx.resolveInput(node.id, QStringLiteral("target"));
+			const QString curVar = QStringLiteral("_evCur_%1").arg(node.id);
+			ctx.addLine(QStringLiteral("var %1 = %2;").arg(curVar, targetExpr));
+			ctx.openBlock(QStringLiteral("if (%1 != null && %2 != null)").arg(handlerField, targetField));
+			ctx.addLine(QStringLiteral("%1.%2 -= %3;").arg(targetField, eventMember, handlerField));
+			ctx.addLine(QStringLiteral("%1 = null;").arg(targetField));
+			ctx.addLine(QStringLiteral("%1 = null;").arg(handlerField));
+			ctx.closeBlock();
+
+			ctx.openBlock(QStringLiteral("if (%1 != null)").arg(curVar));
+			ctx.addLine(QStringLiteral("%1 = %2;").arg(targetField, curVar));
+			ctx.openBlock(QStringLiteral("%1 = (%2) =>").arg(handlerField, lambdaParams.join(QStringLiteral(", "))));
+			for (const EvParam &ep : evParams)
+				ctx.setScopedOutput(node.id, ep.pinId, ep.localVar);
+			ctx.enterCallbackScope();
+			ctx.emitFromExecPin(node.id, QStringLiteral("on_event"), 0);
+			ctx.leaveCallbackScope();
+			ctx.closeBlock(QStringLiteral(";"));
+			ctx.addLine(QStringLiteral("%1.%2 += %3;").arg(targetField, eventMember, handlerField));
+			ctx.closeBlock();
+		}
+	}
+	else
+	{
+		ctx.requireShutdownBlock(QStringLiteral("ev_%1").arg(node.id), {
+			QStringLiteral("if (%1 != null)").arg(handlerField),
+			QStringLiteral("{"),
+			QStringLiteral("\t%1 -= %2;").arg(eventMember, handlerField),
+			QStringLiteral("\t%1 = null;").arg(handlerField),
+			QStringLiteral("}")
+		});
+
+		if (enteredPinId == QStringLiteral("unbind"))
+		{
+			ctx.openBlock(QStringLiteral("if (%1 != null)").arg(handlerField));
+			ctx.addLine(QStringLiteral("%1 -= %2;").arg(eventMember, handlerField));
+			ctx.addLine(QStringLiteral("%1 = null;").arg(handlerField));
+			ctx.closeBlock();
+		}
+		else
+		{
+			ctx.openBlock(QStringLiteral("if (%1 != null)").arg(handlerField));
+			ctx.addLine(QStringLiteral("%1 -= %2;").arg(eventMember, handlerField));
+			ctx.closeBlock();
+
+			ctx.openBlock(QStringLiteral("%1 = (%2) =>").arg(handlerField, lambdaParams.join(QStringLiteral(", "))));
+			for (const EvParam &ep : evParams)
+				ctx.setScopedOutput(node.id, ep.pinId, ep.localVar);
+			ctx.enterCallbackScope();
+			ctx.emitFromExecPin(node.id, QStringLiteral("on_event"), 0);
+			ctx.leaveCallbackScope();
+			ctx.closeBlock(QStringLiteral(";"));
+			ctx.addLine(QStringLiteral("%1 += %2;").arg(eventMember, handlerField));
+		}
+	}
+
+	return true;
 }
 
 } // namespace
@@ -719,13 +1263,247 @@ void registerDefaultCSharpEmitters(CSharpNodeEmitterRegistry &registry)
 			return true;
 		});
 
-	// Sequence
+	// Sequence (2..32 outputs)
 	registry.registerExecEmitter(
 		QStringLiteral("core.flow.sequence"),
 		[](CSharpEmitContext &ctx, const Core::NodeInstance &node, const Core::NodeDescriptor &, const QString &, quint64 stopAtNodeId, bool &outContinue) {
-			ctx.emitFromExecPin(node.id, QStringLiteral("then_0"), stopAtNodeId);
-			ctx.emitFromExecPin(node.id, QStringLiteral("then_1"), stopAtNodeId);
+			const int pinCount = std::clamp(node.properties.value(QStringLiteral("pinCount")).toInt(2), 2, 32);
+			for (int i = 0; i < pinCount; ++i)
+				ctx.emitFromExecPin(node.id, QStringLiteral("then_%1").arg(i), stopAtNodeId);
 			outContinue = false;
+			return true;
+		});
+
+	// Switch on Int
+	registry.registerExecEmitter(
+		QStringLiteral("core.flow.switch_int"),
+		[](CSharpEmitContext &ctx, const Core::NodeInstance &node, const Core::NodeDescriptor &, const QString &, quint64 stopAtNodeId, bool &outContinue) {
+			const QString selExpr = ctx.resolveInput(node.id, QStringLiteral("selection"));
+			const QJsonArray casesArr = node.properties.value(QStringLiteral("cases")).toArray();
+			std::vector<SwitchCaseSpec> cases;
+			QSet<int> seenInts;
+			for (int i = 0; i < casesArr.size(); ++i)
+			{
+				const int val = casesArr[i].toInt(0);
+				if (seenInts.contains(val))
+				{
+					ctx.addDiagnostic(
+						DiagnosticSeverity::Warning,
+						node.id,
+						QStringLiteral("Switch on Int has duplicate case value %1 (skipped).").arg(val));
+					continue;
+				}
+				seenInts.insert(val);
+				cases.push_back({QStringLiteral("case_%1").arg(i), QString::number(val)});
+			}
+			const auto [defId, defPin] = ctx.nextExecTarget(node.id, QStringLiteral("default"));
+			emitSwitchBlock(ctx, node, selExpr, cases, defId, defPin, stopAtNodeId);
+			outContinue = false;
+			return true;
+		});
+
+	// Switch on String
+	registry.registerExecEmitter(
+		QStringLiteral("core.flow.switch_string"),
+		[](CSharpEmitContext &ctx, const Core::NodeInstance &node, const Core::NodeDescriptor &, const QString &, quint64 stopAtNodeId, bool &outContinue) {
+			const QString rawSel = ctx.resolveInput(node.id, QStringLiteral("selection"));
+			const bool caseSensitive = node.properties.value(QStringLiteral("caseSensitive")).toBool(true);
+			const QString selExpr = caseSensitive
+				? rawSel
+				: QStringLiteral("((%1) ?? string.Empty).ToLowerInvariant()").arg(rawSel);
+
+			const QJsonArray casesArr = node.properties.value(QStringLiteral("cases")).toArray();
+			std::vector<SwitchCaseSpec> cases;
+			QSet<QString> seenKeys;
+			for (int i = 0; i < casesArr.size(); ++i)
+			{
+				QString val = casesArr[i].toString();
+				if (!caseSensitive)
+					val = val.toLower();
+				if (seenKeys.contains(val))
+				{
+					ctx.addDiagnostic(
+						DiagnosticSeverity::Warning,
+						node.id,
+						QStringLiteral("Switch on String has duplicate case \"%1\" (skipped).").arg(val));
+					continue;
+				}
+				seenKeys.insert(val);
+				cases.push_back({QStringLiteral("case_%1").arg(i), escapeCSharpAttributeString(val)});
+			}
+			const auto [defId, defPin] = ctx.nextExecTarget(node.id, QStringLiteral("default"));
+			emitSwitchBlock(ctx, node, selExpr, cases, defId, defPin, stopAtNodeId);
+			outContinue = false;
+			return true;
+		});
+
+	// Switch on Enum
+	registry.registerExecEmitter(
+		QStringLiteral("core.flow.switch_enum"),
+		[](CSharpEmitContext &ctx, const Core::NodeInstance &node, const Core::NodeDescriptor &, const QString &, quint64 stopAtNodeId, bool &outContinue) {
+			const QString enumTypeId = node.properties.value(QStringLiteral("enumTypeId")).toString();
+			const Core::TypeDescriptor *td = ctx.types().findType(enumTypeId);
+			if (!td || td->valueEditorKind != QStringLiteral("enum") || td->csharpType.isEmpty())
+			{
+				ctx.addDiagnostic(
+					DiagnosticSeverity::Error,
+					node.id,
+					QStringLiteral("Switch on Enum has unknown or invalid enum type '%1'").arg(enumTypeId));
+				outContinue = false;
+				return false;
+			}
+
+			const QString selExpr = ctx.resolveInput(node.id, QStringLiteral("selection"));
+			const QJsonArray casesArr = node.properties.value(QStringLiteral("cases")).toArray();
+			std::vector<SwitchCaseSpec> cases;
+			QSet<QString> seenMembers;
+			for (int i = 0; i < casesArr.size(); ++i)
+			{
+				QString member = casesArr[i].toString().trimmed();
+				const QString prefix = td->csharpType + QLatin1Char('.');
+				if (member.startsWith(prefix))
+					member = member.mid(prefix.size());
+				if (!isValidCSharpIdentifier(member))
+				{
+					ctx.addDiagnostic(
+						DiagnosticSeverity::Error,
+						node.id,
+						QStringLiteral("Switch on Enum case '%1' is not a valid enum member identifier").arg(member));
+					outContinue = false;
+					return false;
+				}
+				if (seenMembers.contains(member))
+				{
+					ctx.addDiagnostic(
+						DiagnosticSeverity::Warning,
+						node.id,
+						QStringLiteral("Switch on Enum has duplicate case '%1' (skipped).").arg(member));
+					continue;
+				}
+				seenMembers.insert(member);
+				cases.push_back({QStringLiteral("case_%1").arg(i), prefix + member});
+			}
+			const auto [defId, defPin] = ctx.nextExecTarget(node.id, QStringLiteral("default"));
+			emitSwitchBlock(ctx, node, selExpr, cases, defId, defPin, stopAtNodeId);
+			outContinue = false;
+			return true;
+		});
+
+	// Delay & Retriggerable Delay (Unigine.Game IFps loop)
+	registry.registerExecEmitter(
+		QStringLiteral("core.time.delay"),
+		[](CSharpEmitContext &ctx, const Core::NodeInstance &node, const Core::NodeDescriptor &, const QString &enteredPinId, quint64, bool &outContinue) {
+			emitDelayNode(ctx, node, enteredPinId, false);
+			outContinue = false;
+			return true;
+		});
+
+	registry.registerExecEmitter(
+		QStringLiteral("core.time.retriggerable_delay"),
+		[](CSharpEmitContext &ctx, const Core::NodeInstance &node, const Core::NodeDescriptor &, const QString &enteredPinId, quint64, bool &outContinue) {
+			emitDelayNode(ctx, node, enteredPinId, true);
+			outContinue = false;
+			return true;
+		});
+
+	// Named Timers (Set Timer / Clear Timer / Is Timer Active)
+	registry.registerExecEmitter(
+		QStringLiteral("core.time.set_timer"),
+		[](CSharpEmitContext &ctx, const Core::NodeInstance &node, const Core::NodeDescriptor &, const QString &, quint64, bool &outContinue) {
+			ensureNamedTimerRuntime(ctx);
+			const QString nameExpr = ctx.resolveInput(node.id, QStringLiteral("name"));
+			const QString intervalExpr = ctx.resolveInput(node.id, QStringLiteral("interval"));
+			const QString loopExpr = ctx.resolveInput(node.id, QStringLiteral("looping"));
+
+			ctx.openBlock(QStringLiteral("_SetLgTimer(%1, %2, %3, () =>").arg(nameExpr, intervalExpr, loopExpr));
+			ctx.enterCallbackScope();
+			ctx.emitFromExecPin(node.id, QStringLiteral("on_tick"), 0);
+			ctx.leaveCallbackScope();
+			ctx.closeBlock(QStringLiteral(");"));
+			outContinue = true;
+			return true;
+		});
+
+	registry.registerExecEmitter(
+		QStringLiteral("core.time.clear_timer"),
+		[](CSharpEmitContext &ctx, const Core::NodeInstance &node, const Core::NodeDescriptor &, const QString &, quint64, bool &outContinue) {
+			ensureNamedTimerRuntime(ctx);
+			const QString nameExpr = ctx.resolveInput(node.id, QStringLiteral("name"));
+			ctx.addLine(QStringLiteral("_ClearLgTimer(%1);").arg(nameExpr));
+			outContinue = true;
+			return true;
+		});
+
+	registry.registerPureEmitter(
+		QStringLiteral("core.time.is_timer_active"),
+		[](CSharpEmitContext &ctx, const Core::NodeInstance &node, const Core::NodeDescriptor &, const QString &) -> QString {
+			ensureNamedTimerRuntime(ctx);
+			const QString nameExpr = ctx.resolveInput(node.id, QStringLiteral("name"));
+			return QStringLiteral("_IsLgTimerActive(%1)").arg(nameExpr);
+		});
+
+	// Event Dispatchers (Call / Bind) & Send Event To Node
+	registry.registerExecEmitter(
+		QStringLiteral("core.event.call_dispatcher"),
+		[](CSharpEmitContext &ctx, const Core::NodeInstance &node, const Core::NodeDescriptor &, const QString &, quint64, bool &outContinue) {
+			const QString dispRef = node.properties.value(QStringLiteral("dispatcherId")).toString();
+			const Core::EventDispatcherDecl *disp = ctx.document().findEventDispatcher(dispRef);
+			if (!disp)
+			{
+				ctx.addDiagnostic(
+					DiagnosticSeverity::Error,
+					node.id,
+					QStringLiteral("Call Event Dispatcher references missing dispatcher '%1'").arg(dispRef));
+				outContinue = false;
+				return false;
+			}
+			QStringList args;
+			for (const Core::FunctionParam &p : disp->params)
+				args << ctx.resolveInput(node.id, p.id);
+			ctx.addLine(QStringLiteral("%1?.Invoke(%2);").arg(disp->name, args.join(QStringLiteral(", "))));
+			outContinue = true;
+			return true;
+		});
+
+	registry.registerExecEmitter(
+		QStringLiteral("core.event.bind_dispatcher"),
+		[](CSharpEmitContext &ctx, const Core::NodeInstance &node, const Core::NodeDescriptor &desc, const QString &enteredPinId, quint64, bool &outContinue) {
+			if (!emitEventBindNode(ctx, node, desc, enteredPinId, true))
+			{
+				outContinue = false;
+				return false;
+			}
+			outContinue = (enteredPinId != QStringLiteral("unbind"));
+			return true;
+		});
+
+	registry.registerExecEmitter(
+		QStringLiteral("core.event.send_to_node"),
+		[](CSharpEmitContext &ctx, const Core::NodeInstance &node, const Core::NodeDescriptor &, const QString &, quint64, bool &outContinue) {
+			ctx.requireUsing(QStringLiteral("System.Reflection"));
+			ctx.requireHelperMethod(QStringLiteral("_sendNodeEvent"), {
+				QStringLiteral("private static void _SendNodeEvent(Node targetNode, string eventName)"),
+				QStringLiteral("{"),
+				QStringLiteral("\tif (targetNode == null || string.IsNullOrEmpty(eventName))"),
+				QStringLiteral("\t\treturn;"),
+				QStringLiteral("\tComponent[] comps = ComponentSystem.GetComponents<Component>(targetNode);"),
+				QStringLiteral("\tif (comps == null)"),
+				QStringLiteral("\t\treturn;"),
+				QStringLiteral("\tfor (int i = 0; i < comps.Length; i++)"),
+				QStringLiteral("\t{"),
+				QStringLiteral("\t\tComponent comp = comps[i];"),
+				QStringLiteral("\t\tif (comp == null)"),
+				QStringLiteral("\t\t\tcontinue;"),
+				QStringLiteral("\t\tMethodInfo mi = comp.GetType().GetMethod(eventName, BindingFlags.Public | BindingFlags.Instance, null, Type.EmptyTypes, null);"),
+				QStringLiteral("\t\tif (mi != null)"),
+				QStringLiteral("\t\t\tmi.Invoke(comp, null);"),
+				QStringLiteral("\t}"),
+				QStringLiteral("}")
+			});
+			const QString targetExpr = ctx.resolveInput(node.id, QStringLiteral("target"));
+			const QString nameExpr = ctx.resolveInput(node.id, QStringLiteral("eventName"));
+			ctx.addLine(QStringLiteral("_SendNodeEvent(%1, %2);").arg(targetExpr, nameExpr));
+			outContinue = true;
 			return true;
 		});
 
@@ -889,6 +1667,15 @@ void registerDefaultCSharpEmitters(CSharpNodeEmitterRegistry &registry)
 		QStringLiteral("core.func.return"),
 		[](CSharpEmitContext &ctx, const Core::NodeInstance &node, const Core::NodeDescriptor &, const QString &, quint64, bool &outContinue) {
 			const Core::FunctionGraph &g = ctx.graph();
+			if (ctx.inCallbackScope() && !g.isEventGraph && !g.outputs.empty())
+			{
+				ctx.addDiagnostic(
+					DiagnosticSeverity::Error,
+					node.id,
+					QStringLiteral("Cannot return a value from inside a Delay, Timer, or Event callback"));
+				outContinue = false;
+				return false;
+			}
 			if (g.isEventGraph || g.outputs.empty())
 			{
 				ctx.addLine(QStringLiteral("return;"));
@@ -1064,6 +1851,63 @@ CompileResult CSharpComponentBackend::compile(
 	QStringList extraUsings;
 	QSet<QString> seenUsings = {QStringLiteral("System"), QStringLiteral("Unigine")};
 	QSet<QString> seenMethodNames;
+	QSet<QString> seenDispatcherNames;
+
+	for (const Core::EventDispatcherDecl &d : doc.eventDispatchers)
+	{
+		if (!isValidCSharpIdentifier(d.name))
+		{
+			res.diagnostics.push_back(CompileDiagnostic{
+				DiagnosticSeverity::Error,
+				0,
+				{},
+				QStringLiteral("Invalid event dispatcher identifier '%1'").arg(d.name)
+			});
+		}
+		else if (seenVarNames.contains(d.name) || seenDispatcherNames.contains(d.name))
+		{
+			res.diagnostics.push_back(CompileDiagnostic{
+				DiagnosticSeverity::Error,
+				0,
+				{},
+				QStringLiteral("Duplicate member or event dispatcher name '%1'").arg(d.name)
+			});
+		}
+		seenDispatcherNames.insert(d.name);
+
+		QSet<QString> seenParamNames;
+		for (const Core::FunctionParam &p : d.params)
+		{
+			if (!isValidCSharpIdentifier(p.name))
+			{
+				res.diagnostics.push_back(CompileDiagnostic{
+					DiagnosticSeverity::Error,
+					0,
+					{},
+					QStringLiteral("Event dispatcher '%1' has invalid parameter name '%2'").arg(d.name, p.name)
+				});
+			}
+			if (seenParamNames.contains(p.name))
+			{
+				res.diagnostics.push_back(CompileDiagnostic{
+					DiagnosticSeverity::Error,
+					0,
+					{},
+					QStringLiteral("Event dispatcher '%1' has duplicate parameter name '%2'").arg(d.name, p.name)
+				});
+			}
+			seenParamNames.insert(p.name);
+			if (!types.findType(p.typeId))
+			{
+				res.diagnostics.push_back(CompileDiagnostic{
+					DiagnosticSeverity::Error,
+					0,
+					{},
+					QStringLiteral("Event dispatcher '%1' parameter '%2' uses unknown type '%3'").arg(d.name, p.name, p.typeId)
+				});
+			}
+		}
+	}
 
 	for (const Core::FunctionGraph &graph : doc.graphs)
 	{
@@ -1079,13 +1923,13 @@ CompileResult CSharpComponentBackend::compile(
 					graph.id
 				});
 			}
-			else if (seenMethodNames.contains(graph.name))
+			else if (seenMethodNames.contains(graph.name) || seenVarNames.contains(graph.name) || seenDispatcherNames.contains(graph.name))
 			{
 				res.diagnostics.push_back(CompileDiagnostic{
 					DiagnosticSeverity::Error,
 					0,
 					{},
-					QStringLiteral("Duplicate function/method name '%1'").arg(graph.name),
+					QStringLiteral("Duplicate function/member name '%1'").arg(graph.name),
 					graph.id
 				});
 			}
@@ -1210,6 +2054,36 @@ CompileResult CSharpComponentBackend::compile(
 					});
 				}
 			}
+			else if (node.descriptorId == QStringLiteral("core.event.call_dispatcher") ||
+				node.descriptorId == QStringLiteral("core.event.bind_dispatcher"))
+			{
+				const QString dispRef = node.properties.value(QStringLiteral("dispatcherId")).toString();
+				if (!doc.findEventDispatcher(dispRef))
+				{
+					res.diagnostics.push_back(CompileDiagnostic{
+						DiagnosticSeverity::Error,
+						node.id,
+						{},
+						QStringLiteral("Event dispatcher node references missing dispatcher '%1'").arg(dispRef),
+						graph.id
+					});
+				}
+			}
+			else if (node.descriptorId == QStringLiteral("core.flow.switch_enum"))
+			{
+				const QString enumTypeId = node.properties.value(QStringLiteral("enumTypeId")).toString();
+				const Core::TypeDescriptor *td = types.findType(enumTypeId);
+				if (!td || td->valueEditorKind != QStringLiteral("enum") || td->csharpType.isEmpty())
+				{
+					res.diagnostics.push_back(CompileDiagnostic{
+						DiagnosticSeverity::Error,
+						node.id,
+						{},
+						QStringLiteral("Switch on Enum has unknown or invalid enum type '%1'").arg(enumTypeId),
+						graph.id
+					});
+				}
+			}
 		}
 
 		for (const Core::Wire &w : graph.wires)
@@ -1276,8 +2150,18 @@ CompileResult CSharpComponentBackend::compile(
 	// Emit methods per entry point and user-defined functions across graphs
 	std::vector<std::pair<QString, QString>> extraFields;
 	QSet<QString> emittedFieldKeys;
+	std::vector<QStringList> helperMethods;
+	QSet<QString> emittedHelperKeys;
+	std::vector<QStringList> timerTickBlocks;
+	QSet<QString> emittedTimerTickKeys;
+	std::vector<QStringList> shutdownBlocks;
+	QSet<QString> emittedShutdownKeys;
 	std::vector<QStringList> methodBlocks;
+	int updateMethodIdx = -1;
+	int shutdownMethodIdx = -1;
 	const int classMemberIndent = doc.namespaceName.isEmpty() ? 1 : 2;
+	const QString classIndent(classMemberIndent - 1, QLatin1Char('\t'));
+	const QString memberIndent(classMemberIndent, QLatin1Char('\t'));
 	const QString methodBodyIndent(classMemberIndent + 1, QLatin1Char('\t'));
 
 	for (const Core::FunctionGraph &graph : doc.graphs)
@@ -1324,16 +2208,29 @@ CompileResult CSharpComponentBackend::compile(
 				}
 				const QString params = entry->properties.value(QStringLiteral("params")).toString(
 					desc->defaultProperties.value(QStringLiteral("params")).toString());
+				const QString access = (entry->descriptorId == QStringLiteral("core.event.custom"))
+					? sanitizeAccessModifier(entry->properties.value(QStringLiteral("accessModifier")).toString(QStringLiteral("public")))
+					: QStringLiteral("private");
 
-				CompilerSession session(doc, graph, types, catalog, m_emitters, res.diagnostics, extraFields, emittedFieldKeys);
+				CompilerSession session(
+					doc, graph, types, catalog, m_emitters, res.diagnostics,
+					extraFields, emittedFieldKeys,
+					extraUsings, seenUsings,
+					helperMethods, emittedHelperKeys,
+					timerTickBlocks, emittedTimerTickKeys,
+					shutdownBlocks, emittedShutdownKeys);
 				session.setIndentLevel(classMemberIndent);
-				session.openBlock(QStringLiteral("private void %1(%2)").arg(methodName, params));
+				session.openBlock(QStringLiteral("%1 void %2(%3)").arg(access, methodName, params));
 
 				const auto pins = doc.resolveNodePins(*entry, catalog, &graph);
 				const QString outExec = firstExecOutPinId(pins);
 				session.emitFromExecPin(entry->id, outExec);
 
 				session.closeBlock();
+				if (methodName == QStringLiteral("Update") && updateMethodIdx < 0)
+					updateMethodIdx = static_cast<int>(methodBlocks.size());
+				else if (methodName == QStringLiteral("Shutdown") && shutdownMethodIdx < 0)
+					shutdownMethodIdx = static_cast<int>(methodBlocks.size());
 				methodBlocks.push_back(session.lines());
 			}
 			continue;
@@ -1365,7 +2262,13 @@ CompileResult CSharpComponentBackend::compile(
 			}
 		}
 
-		CompilerSession session(doc, graph, types, catalog, m_emitters, res.diagnostics, extraFields, emittedFieldKeys);
+		CompilerSession session(
+			doc, graph, types, catalog, m_emitters, res.diagnostics,
+			extraFields, emittedFieldKeys,
+			extraUsings, seenUsings,
+			helperMethods, emittedHelperKeys,
+			timerTickBlocks, emittedTimerTickKeys,
+			shutdownBlocks, emittedShutdownKeys);
 		session.setIndentLevel(classMemberIndent);
 		session.openBlock(QStringLiteral("%1 %2 %3(%4)").arg(access, retType, graph.name, paramDecls.join(QStringLiteral(", "))));
 
@@ -1434,6 +2337,72 @@ CompileResult CSharpComponentBackend::compile(
 		methodBlocks.push_back(session.lines());
 	}
 
+	if (!timerTickBlocks.empty())
+	{
+		if (updateMethodIdx >= 0)
+		{
+			methodBlocks[static_cast<size_t>(updateMethodIdx)].insert(2, methodBodyIndent + QStringLiteral("_TickTimers();"));
+		}
+		else
+		{
+			QStringList upd;
+			upd << (memberIndent + QStringLiteral("private void Update()"))
+				<< (memberIndent + QStringLiteral("{"))
+				<< (methodBodyIndent + QStringLiteral("_TickTimers();"))
+				<< (memberIndent + QStringLiteral("}"));
+			methodBlocks.push_back(upd);
+		}
+
+		QStringList tickMethod;
+		tickMethod << (memberIndent + QStringLiteral("private void _TickTimers()"))
+				   << (memberIndent + QStringLiteral("{"))
+				   << (methodBodyIndent + QStringLiteral("float _dt = Game.IFps;"));
+		for (const QStringList &block : timerTickBlocks)
+		{
+			for (const QString &line : block)
+				tickMethod << (line.isEmpty() ? QString() : (methodBodyIndent + line));
+		}
+		tickMethod << (memberIndent + QStringLiteral("}"));
+		methodBlocks.push_back(tickMethod);
+	}
+
+	if (!shutdownBlocks.empty())
+	{
+		if (shutdownMethodIdx >= 0)
+		{
+			methodBlocks[static_cast<size_t>(shutdownMethodIdx)].insert(2, methodBodyIndent + QStringLiteral("_UnbindAllEvents();"));
+		}
+		else
+		{
+			QStringList sd;
+			sd << (memberIndent + QStringLiteral("private void Shutdown()"))
+			   << (memberIndent + QStringLiteral("{"))
+			   << (methodBodyIndent + QStringLiteral("_UnbindAllEvents();"))
+			   << (memberIndent + QStringLiteral("}"));
+			methodBlocks.push_back(sd);
+		}
+
+		QStringList unbindMethod;
+		unbindMethod << (memberIndent + QStringLiteral("private void _UnbindAllEvents()"))
+					 << (memberIndent + QStringLiteral("{"));
+		for (const QStringList &block : shutdownBlocks)
+		{
+			for (const QString &line : block)
+				unbindMethod << (line.isEmpty() ? QString() : (methodBodyIndent + line));
+		}
+		unbindMethod << (memberIndent + QStringLiteral("}"));
+		methodBlocks.push_back(unbindMethod);
+	}
+
+	for (const QStringList &hm : helperMethods)
+	{
+		QStringList block;
+		block.reserve(hm.size());
+		for (const QString &line : hm)
+			block << (line.isEmpty() ? QString() : (memberIndent + line));
+		methodBlocks.push_back(std::move(block));
+	}
+
 	if (hasErrors())
 	{
 		res.ok = false;
@@ -1465,9 +2434,6 @@ CompileResult CSharpComponentBackend::compile(
 		out << QStringLiteral("using %1;").arg(u);
 	out << QString();
 
-	const QString classIndent(classMemberIndent - 1, QLatin1Char('\t'));
-	const QString memberIndent(classMemberIndent, QLatin1Char('\t'));
-
 	if (!doc.namespaceName.isEmpty())
 	{
 		out << QStringLiteral("namespace %1").arg(doc.namespaceName);
@@ -1497,6 +2463,26 @@ CompileResult CSharpComponentBackend::compile(
 			out << QStringLiteral("%1[Parameter(%2)]").arg(memberIndent, paramArgs.join(QStringLiteral(", ")));
 		}
 		out << QStringLiteral("%1public %2 %3 = %4;").arg(memberIndent, csType, v.name, literal);
+		hasClassMembers = true;
+	}
+
+	if (!doc.eventDispatchers.empty())
+	{
+		if (hasClassMembers)
+			out << QString();
+		for (const Core::EventDispatcherDecl &d : doc.eventDispatchers)
+		{
+			QStringList typeArgs;
+			for (const Core::FunctionParam &p : d.params)
+			{
+				const Core::TypeDescriptor *td = types.findType(p.typeId);
+				typeArgs << (td ? td->csharpType : QStringLiteral("object"));
+			}
+			const QString delegateType = typeArgs.isEmpty()
+				? QStringLiteral("Action")
+				: QStringLiteral("Action<%1>").arg(typeArgs.join(QStringLiteral(", ")));
+			out << QStringLiteral("%1public event %2 %3;").arg(memberIndent, delegateType, d.name);
+		}
 		hasClassMembers = true;
 	}
 

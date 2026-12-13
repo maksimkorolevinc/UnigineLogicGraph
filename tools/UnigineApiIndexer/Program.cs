@@ -36,7 +36,8 @@ internal sealed record TypeEntry(
 	[property: JsonPropertyName("parentTypeId")] string? ParentTypeId,
 	[property: JsonPropertyName("isExec")] bool IsExec,
 	[property: JsonPropertyName("isWildcard")] bool IsWildcard,
-	[property: JsonPropertyName("valueEditorKind")] string? ValueEditorKind);
+	[property: JsonPropertyName("valueEditorKind")] string? ValueEditorKind,
+	[property: JsonPropertyName("enumValues")] List<string>? EnumValues = null);
 
 internal sealed record PinEntry(
 	[property: JsonPropertyName("id")] string Id,
@@ -304,7 +305,8 @@ internal static class Program
 							ParentTypeId: null,
 							IsExec: false,
 							IsWildcard: false,
-							ValueEditorKind: "enum");
+							ValueEditorKind: "enum",
+							EnumValues: names.ToList());
 					}
 					return typeId;
 				}
@@ -323,7 +325,8 @@ internal static class Program
 							ParentTypeId: null,
 							IsExec: false,
 							IsWildcard: false,
-							ValueEditorKind: "enum");
+							ValueEditorKind: "enum",
+							EnumValues: names.ToList());
 					}
 					return typeId;
 				}
@@ -801,6 +804,99 @@ internal static class Program
 						Pins: pins,
 						Binding: new BindingEntry(bindingKind, templateText, usings)));
 				}
+			}
+
+			// Index Public Events (Action / Action<T1..T4>)
+			foreach (EventInfo ev in ownerType.GetEvents(flags).OrderBy(e => e.Name, StringComparer.Ordinal))
+			{
+				if (ev.GetCustomAttribute<ObsoleteAttribute>() != null)
+					continue;
+				MethodInfo? addMethod = ev.GetAddMethod(nonPublic: false);
+				if (addMethod == null)
+					continue;
+
+				bool isStatic = addMethod.IsStatic;
+				if (!isStatic && (isStaticClass || targetTypeId == null))
+					continue;
+
+				Type? handlerType = ev.EventHandlerType;
+				if (handlerType == null)
+					continue;
+
+				Type[] eventArgTypes;
+				if (handlerType == typeof(Action))
+				{
+					eventArgTypes = Array.Empty<Type>();
+				}
+				else if (handlerType.IsGenericType &&
+					(handlerType.GetGenericTypeDefinition() == typeof(Action<>) ||
+					 handlerType.GetGenericTypeDefinition() == typeof(Action<,>) ||
+					 handlerType.GetGenericTypeDefinition() == typeof(Action<,,>) ||
+					 handlerType.GetGenericTypeDefinition() == typeof(Action<,,,>)))
+				{
+					eventArgTypes = handlerType.GetGenericArguments();
+				}
+				else
+				{
+					continue;
+				}
+
+				var evArgTypeIds = new List<string>();
+				var pendingEnums = new List<TypeEntry>();
+				bool argsOk = true;
+				foreach (Type at in eventArgTypes)
+				{
+					string? tid = ResolveTypeId(at, out TypeEntry? enumToEmit);
+					if (tid == null)
+					{
+						argsOk = false;
+						break;
+					}
+					if (enumToEmit != null)
+						pendingEnums.Add(enumToEmit);
+					evArgTypeIds.Add(tid);
+				}
+				if (!argsOk)
+					continue;
+
+				foreach (TypeEntry e in pendingEnums)
+				{
+					if (registeredEnumTypes.TryAdd(e.Id, e))
+						catalog.Types.Add(e);
+				}
+
+				string evNodeId = $"{idPrefix}.{classSnake}.bind_{ToSnakeCase(ev.Name)}";
+				if (!emittedNodeIds.Add(evNodeId))
+					continue;
+
+				var pins = new List<PinEntry>
+				{
+					new("exec", "Bind", "in", "exec", "core.exec", null, true, null),
+					new("unbind", "Unbind", "in", "exec", "core.exec", null, true, null)
+				};
+				if (!isStatic)
+					pins.Add(MakeTargetPin(targetTypeId!, false));
+
+				pins.Add(new PinEntry("exec", "Exec", "out", "exec", "core.exec", null, false, null));
+				pins.Add(new PinEntry("on_event", "On Event", "out", "exec", "core.exec", null, false, null));
+
+				for (int idx = 0; idx < evArgTypeIds.Count; idx++)
+				{
+					string dispName = evArgTypeIds.Count == 1 ? "Value" : $"Arg {idx}";
+					pins.Add(MakeDataOut($"arg{idx}", dispName, evArgTypeIds[idx]));
+				}
+
+				string? xmlDoc = LookupXmlSummary(xmlSummaries, $"E:{ownerType.FullName?.Replace('+', '.')}.{ev.Name}");
+				catalog.Nodes.Add(new NodeEntry(
+					Id: evNodeId,
+					Title: $"Bind {PrettyName(ev.Name)}",
+					Category: category,
+					Tooltip: xmlDoc ?? $"Subscribes to {className}.{ev.Name}.",
+					HeaderColorHex: "#8C3E3E",
+					IsPure: false,
+					IsEntryPoint: false,
+					Pins: pins,
+					Binding: new BindingEntry("event_bind", isStatic ? $"{ownerCSharpRef}.{ev.Name}" : ev.Name, usings)));
 			}
 		}
 

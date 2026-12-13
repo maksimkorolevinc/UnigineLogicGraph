@@ -178,6 +178,7 @@ DetailsPanel::DetailsPanel(BlueprintGraphModel *model, QWidget *parent)
 	if (m_model)
 	{
 		connect(m_model, &BlueprintGraphModel::variablesChanged, this, &DetailsPanel::refresh);
+		connect(m_model, &BlueprintGraphModel::eventDispatchersChanged, this, &DetailsPanel::refresh);
 		connect(m_model, &BlueprintGraphModel::graphsChanged, this, &DetailsPanel::refresh);
 		connect(m_model, &BlueprintGraphModel::commentsChanged, this, &DetailsPanel::refresh);
 		connect(m_model, &BlueprintGraphModel::commentBoxUpdated, this, [this](quint64 id) {
@@ -197,7 +198,31 @@ DetailsPanel::DetailsPanel(BlueprintGraphModel *model, QWidget *parent)
 			if (m_mode == Mode::Node && (m_nodeId == cid.inNodeId || m_nodeId == cid.outNodeId))
 				refresh();
 		});
-		connect(m_model, &QtNodes::AbstractGraphModel::modelReset, this, &DetailsPanel::inspectClassSettings);
+		connect(m_model, &QtNodes::AbstractGraphModel::modelReset, this, [this]() {
+			if (!m_model || m_updatingFromUi)
+				return;
+			if (m_mode == Mode::Node && m_model->nodeExists(m_nodeId))
+			{
+				rebuildUi();
+				return;
+			}
+			if (m_mode == Mode::Variable && m_model->document().findVariable(m_variableId) != nullptr)
+			{
+				rebuildUi();
+				return;
+			}
+			if (m_mode == Mode::Function && m_model->document().findGraph(m_functionGraphId) != nullptr)
+			{
+				rebuildUi();
+				return;
+			}
+			if (m_mode == Mode::EventDispatcher && m_model->document().findEventDispatcher(m_dispatcherId) != nullptr)
+			{
+				rebuildUi();
+				return;
+			}
+			inspectClassSettings();
+		});
 	}
 
 	rebuildUi();
@@ -221,6 +246,7 @@ void DetailsPanel::inspectNode(QtNodes::NodeId nodeId)
 		m_nodeId = nodeId;
 		m_variableId.clear();
 		m_functionGraphId.clear();
+		m_dispatcherId.clear();
 		rebuildUi();
 	}
 	else
@@ -237,6 +263,7 @@ void DetailsPanel::inspectVariable(const QString &variableId)
 		m_variableId = variableId;
 		m_nodeId = QtNodes::InvalidNodeId;
 		m_functionGraphId.clear();
+		m_dispatcherId.clear();
 		rebuildUi();
 	}
 	else
@@ -254,6 +281,26 @@ void DetailsPanel::inspectFunction(const QString &graphId)
 		m_functionGraphId = fg->id;
 		m_nodeId = QtNodes::InvalidNodeId;
 		m_variableId.clear();
+		m_dispatcherId.clear();
+		m_commentId = 0;
+		rebuildUi();
+	}
+	else
+	{
+		inspectClassSettings();
+	}
+}
+
+void DetailsPanel::inspectEventDispatcher(const QString &dispatcherId)
+{
+	const Core::EventDispatcherDecl *disp = m_model ? m_model->document().findEventDispatcher(dispatcherId) : nullptr;
+	if (disp)
+	{
+		m_mode = Mode::EventDispatcher;
+		m_dispatcherId = disp->id;
+		m_nodeId = QtNodes::InvalidNodeId;
+		m_variableId.clear();
+		m_functionGraphId.clear();
 		m_commentId = 0;
 		rebuildUi();
 	}
@@ -272,6 +319,7 @@ void DetailsPanel::inspectCommentBox(quint64 commentId)
 		m_nodeId = QtNodes::InvalidNodeId;
 		m_variableId.clear();
 		m_functionGraphId.clear();
+		m_dispatcherId.clear();
 		rebuildUi();
 	}
 	else
@@ -286,6 +334,7 @@ void DetailsPanel::inspectClassSettings()
 	m_nodeId = QtNodes::InvalidNodeId;
 	m_variableId.clear();
 	m_functionGraphId.clear();
+	m_dispatcherId.clear();
 	m_commentId = 0;
 	rebuildUi();
 }
@@ -446,34 +495,28 @@ QWidget *DetailsPanel::createValueEditor(
 		return container;
 	}
 
-	if (typeId == QStringLiteral("unigine.input_key"))
-	{
-		auto *combo = new QComboBox();
-		combo->setEditable(true);
-		configureCompactCombo(combo);
-		combo->addItems({
-			QStringLiteral("SPACE"), QStringLiteral("W"), QStringLiteral("A"),
-			QStringLiteral("S"), QStringLiteral("D"), QStringLiteral("E"),
-			QStringLiteral("R"), QStringLiteral("F"), QStringLiteral("Q"),
-			QStringLiteral("ESC"), QStringLiteral("RETURN"), QStringLiteral("ANY_SHIFT"),
-			QStringLiteral("ANY_CTRL"), QStringLiteral("UP"), QStringLiteral("DOWN"),
-			QStringLiteral("LEFT"), QStringLiteral("RIGHT")
-		});
-		const QString cur = initialValue.toString(QStringLiteral("SPACE"));
-		combo->setCurrentText(cur);
-		connect(combo, &QComboBox::currentTextChanged, this, [this, onChanged](const QString &txt) {
-			if (!m_model)
-				return;
-			m_updatingFromUi = true;
-			onChanged(txt.trimmed());
-			m_updatingFromUi = false;
-		});
-		return combo;
-	}
-
 	const Core::TypeDescriptor *td = m_model ? m_model->types().findType(typeId) : nullptr;
 	if (td && td->valueEditorKind == QStringLiteral("enum"))
 	{
+		if (!td->enumValues.isEmpty())
+		{
+			auto *combo = new QComboBox();
+			combo->setEditable(true);
+			configureCompactCombo(combo);
+			combo->addItems(td->enumValues);
+			QString cur = initialValue.toString();
+			if (cur.isEmpty())
+				cur = td->enumValues.first();
+			combo->setCurrentText(cur);
+			connect(combo, &QComboBox::currentTextChanged, this, [this, onChanged](const QString &txt) {
+				if (!m_model)
+					return;
+				m_updatingFromUi = true;
+				onChanged(txt.trimmed());
+				m_updatingFromUi = false;
+			});
+			return combo;
+		}
 		auto *le = new QLineEdit(initialValue.toString());
 		le->setMinimumWidth(0);
 		le->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
@@ -870,6 +913,147 @@ void DetailsPanel::rebuildUi()
 		addParamSection(QStringLiteral("Inputs"), false, fg->inputs);
 		addParamSection(QStringLiteral("Outputs"), true, fg->outputs);
 	}
+	else if (m_mode == Mode::EventDispatcher)
+	{
+		const Core::EventDispatcherDecl *disp = m_model->document().findEventDispatcher(m_dispatcherId);
+		if (!disp)
+		{
+			m_mode = Mode::ClassSettings;
+			rebuildUi();
+			return;
+		}
+
+		root->addWidget(makeSectionHeader(QStringLiteral("Event Dispatcher"), content));
+		auto *form = new QFormLayout();
+		configureCompactForm(form);
+
+		const QString dispId = disp->id;
+		auto *nameEdit = new QLineEdit(disp->name, content);
+		nameEdit->setMinimumWidth(0);
+		connect(nameEdit, &QLineEdit::editingFinished, this, [this, dispId, nameEdit]() {
+			if (!m_model)
+				return;
+			const Core::EventDispatcherDecl *cur = m_model->document().findEventDispatcher(dispId);
+			if (!cur)
+				return;
+			Core::EventDispatcherDecl updated = *cur;
+			if (!nameEdit->text().trimmed().isEmpty())
+				updated.name = nameEdit->text().trimmed();
+			m_updatingFromUi = true;
+			m_model->updateEventDispatcher(dispId, updated);
+			m_updatingFromUi = false;
+		});
+		form->addRow(QStringLiteral("Name"), nameEdit);
+		root->addLayout(form);
+
+		auto *hdrRow = new QHBoxLayout();
+		hdrRow->setContentsMargins(0, 4, 0, 0);
+		hdrRow->setSpacing(4);
+		hdrRow->addWidget(makeSectionHeader(QStringLiteral("Parameters"), content), 1);
+		auto *addParamBtn = makeIconToolButton(
+			QStringLiteral("+"),
+			QStringLiteral("Add Event Parameter"),
+			20,
+			content);
+		hdrRow->addWidget(addParamBtn);
+		root->addLayout(hdrRow);
+
+		connect(addParamBtn, &QToolButton::clicked, this, [this, dispId]() {
+			if (!m_model)
+				return;
+			const Core::EventDispatcherDecl *cur = m_model->document().findEventDispatcher(dispId);
+			if (!cur)
+				return;
+			Core::EventDispatcherDecl updated = *cur;
+			Core::FunctionParam p;
+			p.id = QStringLiteral("ep_%1").arg(QUuid::createUuid().toString(QUuid::Id128).left(8));
+			p.typeId = QStringLiteral("core.float");
+			p.defaultValue = 0.0;
+			p.name = QStringLiteral("arg%1").arg(updated.params.size() + 1);
+			updated.params.push_back(std::move(p));
+			m_updatingFromUi = true;
+			m_model->updateEventDispatcher(dispId, updated);
+			m_updatingFromUi = false;
+			rebuildUi();
+		});
+
+		for (const Core::FunctionParam &p : disp->params)
+		{
+			const QString paramId = p.id;
+			auto *rowWidget = new QWidget(content);
+			rowWidget->setMinimumWidth(0);
+			auto *rowLayout = new QHBoxLayout(rowWidget);
+			rowLayout->setContentsMargins(0, 0, 0, 0);
+			rowLayout->setSpacing(4);
+
+			auto *pNameEdit = new QLineEdit(p.name, rowWidget);
+			pNameEdit->setMinimumWidth(48);
+
+			auto *pTypeCombo = new QComboBox(rowWidget);
+			configureCompactCombo(pTypeCombo);
+			int selIdx = 0;
+			for (const Core::TypeDescriptor *td : m_model->types().allTypes())
+			{
+				if (!td || td->isExec || td->isWildcard)
+					continue;
+				pTypeCombo->addItem(td->displayName, td->id);
+				if (td->id == p.typeId)
+					selIdx = pTypeCombo->count() - 1;
+			}
+			pTypeCombo->setCurrentIndex(selIdx);
+
+			auto *delBtn = makeIconToolButton(
+				QStringLiteral("x"),
+				QStringLiteral("Remove Parameter"),
+				20,
+				rowWidget);
+
+			auto commitParam = [this, dispId, paramId, pNameEdit, pTypeCombo]() {
+				if (!m_model)
+					return;
+				const Core::EventDispatcherDecl *cur = m_model->document().findEventDispatcher(dispId);
+				if (!cur)
+					return;
+				Core::EventDispatcherDecl updated = *cur;
+				for (Core::FunctionParam &item : updated.params)
+				{
+					if (item.id == paramId)
+					{
+						if (!pNameEdit->text().trimmed().isEmpty())
+							item.name = pNameEdit->text().trimmed();
+						item.typeId = pTypeCombo->currentData().toString();
+						break;
+					}
+				}
+				m_updatingFromUi = true;
+				m_model->updateEventDispatcher(dispId, updated);
+				m_updatingFromUi = false;
+			};
+
+			connect(pNameEdit, &QLineEdit::editingFinished, this, commitParam);
+			connect(pTypeCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [commitParam](int) { commitParam(); });
+			connect(delBtn, &QToolButton::clicked, this, [this, dispId, paramId]() {
+				if (!m_model)
+					return;
+				const Core::EventDispatcherDecl *cur = m_model->document().findEventDispatcher(dispId);
+				if (!cur)
+					return;
+				Core::EventDispatcherDecl updated = *cur;
+				updated.params.erase(std::remove_if(updated.params.begin(), updated.params.end(), [&](const Core::FunctionParam &item) {
+					return item.id == paramId;
+				}), updated.params.end());
+				m_updatingFromUi = true;
+				m_model->updateEventDispatcher(dispId, updated);
+				m_updatingFromUi = false;
+				rebuildUi();
+			});
+
+			rowLayout->addWidget(pNameEdit, 1);
+			rowLayout->addWidget(pTypeCombo, 1);
+			rowLayout->addWidget(delBtn);
+			root->addWidget(rowWidget);
+		}
+	}
 	else if (m_mode == Mode::CommentBox)
 	{
 		const Core::CommentBox *box = m_model->findCommentBox(m_commentId);
@@ -1091,6 +1275,10 @@ void DetailsPanel::rebuildUi()
 		{
 			auto *methodEdit = new QLineEdit(node->properties.value(QStringLiteral("methodName")).toString(QStringLiteral("OnCustomEvent")), content);
 			methodEdit->setMinimumWidth(0);
+			auto *accessCombo = new QComboBox(content);
+			configureCompactCombo(accessCombo);
+			accessCombo->addItems({QStringLiteral("public"), QStringLiteral("private"), QStringLiteral("protected")});
+			accessCombo->setCurrentText(node->properties.value(QStringLiteral("accessModifier")).toString(QStringLiteral("public")));
 			auto *paramsEdit = new QLineEdit(node->properties.value(QStringLiteral("params")).toString(), content);
 			paramsEdit->setMinimumWidth(0);
 			connect(methodEdit, &QLineEdit::editingFinished, this, [this, methodEdit]() {
@@ -1098,6 +1286,13 @@ void DetailsPanel::rebuildUi()
 					return;
 				m_updatingFromUi = true;
 				m_model->setNodeProperty(m_nodeId, QStringLiteral("methodName"), methodEdit->text().trimmed());
+				m_updatingFromUi = false;
+			});
+			connect(accessCombo, &QComboBox::currentTextChanged, this, [this](const QString &acc) {
+				if (!m_model)
+					return;
+				m_updatingFromUi = true;
+				m_model->setNodeProperty(m_nodeId, QStringLiteral("accessModifier"), acc);
 				m_updatingFromUi = false;
 			});
 			connect(paramsEdit, &QLineEdit::editingFinished, this, [this, paramsEdit]() {
@@ -1108,12 +1303,282 @@ void DetailsPanel::rebuildUi()
 				m_updatingFromUi = false;
 			});
 			propForm->addRow(QStringLiteral("Method Name"), methodEdit);
+			propForm->addRow(QStringLiteral("Access"), accessCombo);
 			propForm->addRow(QStringLiteral("Parameters"), paramsEdit);
+			hasProps = true;
+		}
+
+		if (node->descriptorId == QStringLiteral("core.event.call_dispatcher") ||
+			node->descriptorId == QStringLiteral("core.event.bind_dispatcher"))
+		{
+			auto *dispCombo = new QComboBox(content);
+			configureCompactCombo(dispCombo);
+			const QString curDispId = node->properties.value(QStringLiteral("dispatcherId")).toString();
+			int selIdx = -1;
+			for (const Core::EventDispatcherDecl &d : m_model->document().eventDispatchers)
+			{
+				dispCombo->addItem(d.name, d.id);
+				if (d.id == curDispId || d.name == curDispId)
+					selIdx = dispCombo->count() - 1;
+			}
+			if (selIdx >= 0)
+				dispCombo->setCurrentIndex(selIdx);
+			connect(dispCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, dispCombo](int) {
+				if (!m_model)
+					return;
+				m_updatingFromUi = true;
+				m_model->setNodeProperty(m_nodeId, QStringLiteral("dispatcherId"), dispCombo->currentData().toString());
+				m_updatingFromUi = false;
+				rebuildUi();
+			});
+			propForm->addRow(QStringLiteral("Event"), dispCombo);
+			hasProps = true;
+		}
+
+		if (node->descriptorId == QStringLiteral("core.flow.sequence"))
+		{
+			auto *pinSpin = new QSpinBox(content);
+			pinSpin->setRange(2, 32);
+			pinSpin->setKeyboardTracking(false);
+			pinSpin->setMinimumWidth(0);
+			pinSpin->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+			pinSpin->setValue(std::clamp(node->properties.value(QStringLiteral("pinCount")).toInt(2), 2, 32));
+			connect(pinSpin, qOverload<int>(&QSpinBox::valueChanged), this, [this](int count) {
+				if (!m_model)
+					return;
+				m_updatingFromUi = true;
+				m_model->setNodeProperty(m_nodeId, QStringLiteral("pinCount"), count);
+				m_updatingFromUi = false;
+			});
+			propForm->addRow(QStringLiteral("Output Pins"), pinSpin);
+			hasProps = true;
+		}
+
+		if (node->descriptorId == QStringLiteral("core.flow.switch_string"))
+		{
+			auto *csCb = new QCheckBox(content);
+			csCb->setChecked(node->properties.value(QStringLiteral("caseSensitive")).toBool(true));
+			connect(csCb, &QCheckBox::toggled, this, [this](bool checked) {
+				if (!m_model)
+					return;
+				m_updatingFromUi = true;
+				m_model->setNodeProperty(m_nodeId, QStringLiteral("caseSensitive"), checked);
+				m_updatingFromUi = false;
+			});
+			propForm->addRow(QStringLiteral("Case Sensitive"), csCb);
+			hasProps = true;
+		}
+
+		if (node->descriptorId == QStringLiteral("core.flow.switch_enum"))
+		{
+			auto *enumCombo = new QComboBox(content);
+			configureCompactCombo(enumCombo);
+			const QString curEnumId = node->properties.value(QStringLiteral("enumTypeId")).toString();
+			int selIdx = -1;
+			for (const Core::TypeDescriptor *td : m_model->types().allTypes())
+			{
+				if (!td || td->valueEditorKind != QStringLiteral("enum"))
+					continue;
+				enumCombo->addItem(td->displayName, td->id);
+				if (td->id == curEnumId)
+					selIdx = enumCombo->count() - 1;
+			}
+			if (selIdx >= 0)
+				enumCombo->setCurrentIndex(selIdx);
+			connect(enumCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, enumCombo](int) {
+				if (!m_model)
+					return;
+				m_updatingFromUi = true;
+				m_model->setNodeProperty(m_nodeId, QStringLiteral("enumTypeId"), enumCombo->currentData().toString());
+				m_updatingFromUi = false;
+				rebuildUi();
+			});
+			propForm->addRow(QStringLiteral("Enum Type"), enumCombo);
 			hasProps = true;
 		}
 
 		if (hasProps)
 			root->addLayout(propForm);
+
+		if (node->descriptorId == QStringLiteral("core.flow.switch_int") ||
+			node->descriptorId == QStringLiteral("core.flow.switch_string") ||
+			node->descriptorId == QStringLiteral("core.flow.switch_enum"))
+		{
+			const QJsonArray curCases = node->properties.value(QStringLiteral("cases")).toArray();
+			const Core::TypeDescriptor *enumTd = (node->descriptorId == QStringLiteral("core.flow.switch_enum"))
+				? m_model->types().findType(node->properties.value(QStringLiteral("enumTypeId")).toString())
+				: nullptr;
+
+			auto *casesHdr = new QHBoxLayout();
+			casesHdr->setContentsMargins(0, 4, 0, 0);
+			casesHdr->setSpacing(4);
+			casesHdr->addWidget(makeSectionHeader(QStringLiteral("Cases"), content), 1);
+			auto *addCaseBtn = makeIconToolButton(
+				QStringLiteral("+"),
+				QStringLiteral("Add Switch Case"),
+				20,
+				content);
+			casesHdr->addWidget(addCaseBtn);
+			root->addLayout(casesHdr);
+
+			connect(addCaseBtn, &QToolButton::clicked, this, [this, descId = node->descriptorId, enumTd]() {
+				if (!m_model)
+					return;
+				const Core::NodeInstance *cur = m_model->activeGraph().findNode(static_cast<quint64>(m_nodeId));
+				if (!cur)
+					return;
+				QJsonArray cases = cur->properties.value(QStringLiteral("cases")).toArray();
+				if (descId == QStringLiteral("core.flow.switch_int"))
+				{
+					int nextVal = 0;
+					if (!cases.isEmpty())
+						nextVal = cases.last().toInt(0) + 1;
+					cases.append(nextVal);
+				}
+				else if (descId == QStringLiteral("core.flow.switch_enum"))
+				{
+					QString nextVal = QStringLiteral("VALUE");
+					if (enumTd && !enumTd->enumValues.isEmpty())
+					{
+						nextVal = enumTd->enumValues.first();
+						for (const QString &ev : enumTd->enumValues)
+						{
+							bool used = false;
+							for (const QJsonValue &existing : cases)
+							{
+								if (existing.toString() == ev)
+								{
+									used = true;
+									break;
+								}
+							}
+							if (!used)
+							{
+								nextVal = ev;
+								break;
+							}
+						}
+					}
+					cases.append(nextVal);
+				}
+				else
+				{
+					cases.append(QStringLiteral("Case_%1").arg(cases.size()));
+				}
+				m_updatingFromUi = true;
+				m_model->setNodeProperty(m_nodeId, QStringLiteral("cases"), cases);
+				m_updatingFromUi = false;
+				rebuildUi();
+			});
+
+			for (int i = 0; i < curCases.size(); ++i)
+			{
+				auto *rowWidget = new QWidget(content);
+				rowWidget->setMinimumWidth(0);
+				auto *rowLayout = new QHBoxLayout(rowWidget);
+				rowLayout->setContentsMargins(0, 0, 0, 0);
+				rowLayout->setSpacing(4);
+
+				QWidget *editorWidget = nullptr;
+				if (node->descriptorId == QStringLiteral("core.flow.switch_int"))
+				{
+					auto *sb = new QSpinBox(rowWidget);
+					sb->setRange(-10000000, 10000000);
+					sb->setKeyboardTracking(false);
+					sb->setMinimumWidth(0);
+					sb->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+					sb->setValue(curCases[i].toInt(0));
+					connect(sb, qOverload<int>(&QSpinBox::valueChanged), this, [this, i](int v) {
+						if (!m_model)
+							return;
+						const Core::NodeInstance *cur = m_model->activeGraph().findNode(static_cast<quint64>(m_nodeId));
+						if (!cur)
+							return;
+						QJsonArray cases = cur->properties.value(QStringLiteral("cases")).toArray();
+						if (i < cases.size())
+						{
+							cases[i] = v;
+							m_updatingFromUi = true;
+							m_model->setNodeProperty(m_nodeId, QStringLiteral("cases"), cases);
+							m_updatingFromUi = false;
+						}
+					});
+					editorWidget = sb;
+				}
+				else if (node->descriptorId == QStringLiteral("core.flow.switch_enum"))
+				{
+					auto *cb = new QComboBox(rowWidget);
+					cb->setEditable(true);
+					configureCompactCombo(cb);
+					if (enumTd && !enumTd->enumValues.isEmpty())
+						cb->addItems(enumTd->enumValues);
+					cb->setCurrentText(curCases[i].toString());
+					auto commitEnumCase = [this, i, cb]() {
+						if (!m_model)
+							return;
+						const Core::NodeInstance *cur = m_model->activeGraph().findNode(static_cast<quint64>(m_nodeId));
+						if (!cur)
+							return;
+						QJsonArray cases = cur->properties.value(QStringLiteral("cases")).toArray();
+						if (i < cases.size())
+						{
+							const QString member = cb->currentText().trimmed();
+							if (!member.isEmpty() && cases[i].toString() != member)
+							{
+								cases[i] = member;
+								m_updatingFromUi = true;
+								m_model->setNodeProperty(m_nodeId, QStringLiteral("cases"), cases);
+								m_updatingFromUi = false;
+							}
+						}
+					};
+					connect(cb, qOverload<int>(&QComboBox::activated), this, [commitEnumCase](int) { commitEnumCase(); });
+					if (cb->lineEdit())
+						connect(cb->lineEdit(), &QLineEdit::editingFinished, this, commitEnumCase);
+					editorWidget = cb;
+				}
+				else
+				{
+					auto *le = new QLineEdit(curCases[i].toString(), rowWidget);
+					le->setMinimumWidth(0);
+					le->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+					connect(le, &QLineEdit::editingFinished, this, [this, i, le]() {
+						if (!m_model)
+							return;
+						const Core::NodeInstance *cur = m_model->activeGraph().findNode(static_cast<quint64>(m_nodeId));
+						if (!cur)
+							return;
+						QJsonArray cases = cur->properties.value(QStringLiteral("cases")).toArray();
+						if (i < cases.size() && cases[i].toString() != le->text())
+						{
+							cases[i] = le->text();
+							m_updatingFromUi = true;
+							m_model->setNodeProperty(m_nodeId, QStringLiteral("cases"), cases);
+							m_updatingFromUi = false;
+						}
+					});
+					editorWidget = le;
+				}
+
+				auto *delBtn = makeIconToolButton(
+					QStringLiteral("x"),
+					QStringLiteral("Remove Case"),
+					20,
+					rowWidget);
+				connect(delBtn, &QToolButton::clicked, this, [this, i]() {
+					if (!m_model)
+						return;
+					m_updatingFromUi = true;
+					m_model->removeSwitchCaseAt(m_nodeId, i);
+					m_updatingFromUi = false;
+					rebuildUi();
+				});
+
+				rowLayout->addWidget(editorWidget, 1);
+				rowLayout->addWidget(delBtn);
+				root->addWidget(rowWidget);
+			}
+		}
 
 		// Unconnected Data Input pin editors
 		const auto inPins = m_model->resolvedPins(m_nodeId, QtNodes::PortType::In);

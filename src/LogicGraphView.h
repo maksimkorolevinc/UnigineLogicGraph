@@ -19,6 +19,7 @@ namespace LogicGraph
 
 inline constexpr const char *kVariableMimeFormat = "application/x-logicgraph-variable";
 inline constexpr const char *kFunctionMimeFormat = "application/x-logicgraph-function";
+inline constexpr const char *kEventDispatcherMimeFormat = "application/x-logicgraph-event-dispatcher";
 
 class LogicGraphView final : public QtNodes::GraphicsView
 {
@@ -32,6 +33,7 @@ Q_SIGNALS:
 	void nodeTypeDropped(const QString &nodeType, const QPointF &scenePos);
 	void variableDropped(const QString &variableId, const QPointF &scenePos);
 	void functionDropped(const QString &graphId, const QPointF &scenePos);
+	void eventDispatcherDropped(const QString &dispatcherId, const QPointF &scenePos);
 	void csharpFilesDropped(const QStringList &filePaths, const QPointF &scenePos);
 	void graphFileDropped(const QString &filePath);
 	void draftConnectionDroppedOnCanvas(

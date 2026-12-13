@@ -63,7 +63,9 @@ public Q_SLOTS:
 	void onNodeTypeDropped(const QString &descriptorId, const QPointF &scenePos);
 	void onVariableDropped(const QString &variableId, const QPointF &scenePos);
 	void onFunctionDropped(const QString &graphId, const QPointF &scenePos);
+	void onEventDispatcherDropped(const QString &dispatcherId, const QPointF &scenePos);
 	void onVariableDoubleClicked(const QString &variableId);
+	void onEventDispatcherDoubleClicked(const QString &dispatcherId);
 	void onDraftConnectionDropped(
 		QtNodes::NodeId srcNodeId,
 		QtNodes::PortType srcPortType,
@@ -95,6 +97,7 @@ private:
 	QString resolvedProjectDataDir() const;
 	QStringList discoverCatalogDirectories() const;
 	void spawnVariableAccessMenu(const QString &variableId, const QPointF &scenePos, const QPoint &globalPos);
+	void spawnEventDispatcherMenu(const QString &dispatcherId, const QPointF &scenePos, const QPoint &globalPos);
 	void updateStatusBar();
 	void updateZoomLabel(double scale);
 

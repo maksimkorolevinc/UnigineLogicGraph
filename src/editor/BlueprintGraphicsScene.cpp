@@ -6,6 +6,7 @@
 #include <QtNodes/UndoCommands>
 
 #include <QEvent>
+#include <QJsonArray>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
@@ -31,6 +32,7 @@ namespace
 constexpr int kRoleDescriptorId = Qt::UserRole + 1;
 constexpr int kRoleVariableId = Qt::UserRole + 2;
 constexpr int kRoleGraphId = Qt::UserRole + 3;
+constexpr int kRoleDispatcherId = Qt::UserRole + 4;
 constexpr int kMaxDisplayedMenuNodes = 220;
 
 QIcon makeDotIcon(const QColor &color)
@@ -49,6 +51,7 @@ bool isTopLevelExpandedByDefault(const QString &catPath)
 {
 	return catPath == QStringLiteral("Events") ||
 		catPath == QStringLiteral("Flow Control") ||
+		catPath == QStringLiteral("Time") ||
 		catPath == QStringLiteral("Variables") ||
 		catPath == QStringLiteral("Functions") ||
 		catPath.startsWith(QStringLiteral("Math"));
@@ -99,6 +102,10 @@ BlueprintGraphicsScene::BlueprintGraphicsScene(BlueprintGraphModel &graphModel, 
 	setConnectionPainter(std::make_unique<BlueprintConnectionPainter>());
 	setGroupingEnabled(true);
 
+	connect(&m_bpModel, &BlueprintGraphModel::aboutToRebuildNodePorts, this, [this](QtNodes::NodeId nodeId) {
+		m_pendingReselectNodeId = nodeId;
+		m_rebuildingPorts = true;
+	});
 	connect(&m_bpModel, &QtNodes::AbstractGraphModel::modelReset, this, &BlueprintGraphicsScene::onAfterModelReset);
 	connect(&m_bpModel, &BlueprintGraphModel::commentsChanged, this, &BlueprintGraphicsScene::syncCommentBoxes);
 	connect(&m_bpModel, &BlueprintGraphModel::commentBoxUpdated, this, [this](quint64 commentId) {
@@ -114,6 +121,13 @@ void BlueprintGraphicsScene::onAfterModelReset()
 	// QGraphicsScene::clear() already destroyed scene items during BasicGraphicsScene::onModelReset
 	m_commentItems.clear();
 	syncCommentBoxes();
+	if (m_pendingReselectNodeId != QtNodes::InvalidNodeId)
+	{
+		if (auto *ngo = nodeGraphicsObject(m_pendingReselectNodeId))
+			ngo->setSelected(true);
+		m_pendingReselectNodeId = QtNodes::InvalidNodeId;
+	}
+	m_rebuildingPorts = false;
 }
 
 void BlueprintGraphicsScene::syncCommentBoxes()
@@ -273,7 +287,7 @@ QMenu *BlueprintGraphicsScene::buildActionMenu(
 	widgetAction->setDefaultWidget(container);
 	menu->addAction(widgetAction);
 
-	auto activateItem = [this, menu, scenePos, srcNodeId, srcPortType, srcPortIndex](QTreeWidgetItem *item) {
+	auto activateItem = [this, menu, scenePos, srcNodeId, srcPortType, srcPortIndex, fromOutType](QTreeWidgetItem *item) {
 		if (!item)
 			return;
 		const QString descId = item->data(0, kRoleDescriptorId).toString();
@@ -281,8 +295,9 @@ QMenu *BlueprintGraphicsScene::buildActionMenu(
 			return;
 		const QString varId = item->data(0, kRoleVariableId).toString();
 		const QString graphId = item->data(0, kRoleGraphId).toString();
+		const QString dispId = item->data(0, kRoleDispatcherId).toString();
 		menu->close();
-		spawnAndMaybeConnect(descId, varId, graphId, scenePos, srcNodeId, srcPortType, srcPortIndex);
+		spawnAndMaybeConnect(descId, varId, graphId, dispId, scenePos, srcNodeId, srcPortType, srcPortIndex, fromOutType);
 	};
 
 	auto populateTree = [this, tree, hintLabel, fromOutType, toInType](const QString &query) {
@@ -465,6 +480,65 @@ QMenu *BlueprintGraphicsScene::buildActionMenu(
 			}
 		}
 
+		// 2b. Event Dispatchers (Call / Bind)
+		for (const Core::EventDispatcherDecl &disp : m_bpModel.document().eventDispatchers)
+		{
+			auto tryAddDisp = [&](const QString &descId, const QString &title, bool compatible) {
+				if (!compatible)
+					return;
+				if (!trimmed.isEmpty() && !title.contains(trimmed, Qt::CaseInsensitive) &&
+					!QStringLiteral("Events").contains(trimmed, Qt::CaseInsensitive) &&
+					!QStringLiteral("Dispatchers").contains(trimmed, Qt::CaseInsensitive))
+				{
+					return;
+				}
+				if (shownCount >= kMaxDisplayedMenuNodes)
+				{
+					truncated = true;
+					return;
+				}
+				QTreeWidgetItem *group = getOrCreateGroup(QStringLiteral("Events/Dispatchers"));
+				auto *leaf = group ? new QTreeWidgetItem(group) : new QTreeWidgetItem(tree);
+				leaf->setText(0, title);
+				leaf->setIcon(0, makeDotIcon(QColor(140, 62, 62)));
+				leaf->setData(0, kRoleDescriptorId, descId);
+				leaf->setData(0, kRoleDispatcherId, disp.id);
+				if (!firstLeaf)
+					firstLeaf = leaf;
+				++shownCount;
+			};
+
+			bool callFromOut = fromOutType.isEmpty() || m_bpModel.types().canConnect(fromOutType, QStringLiteral("core.exec"));
+			if (!callFromOut)
+			{
+				for (const Core::FunctionParam &p : disp.params)
+				{
+					if (m_bpModel.types().canConnect(fromOutType, p.typeId))
+					{
+						callFromOut = true;
+						break;
+					}
+				}
+			}
+			const bool callToIn = toInType.isEmpty() || m_bpModel.types().canConnect(QStringLiteral("core.exec"), toInType);
+			tryAddDisp(QStringLiteral("core.event.call_dispatcher"), QStringLiteral("Call %1").arg(disp.name), callFromOut && callToIn);
+
+			const bool bindFromOut = fromOutType.isEmpty() || m_bpModel.types().canConnect(fromOutType, QStringLiteral("core.exec"));
+			bool bindToIn = toInType.isEmpty() || m_bpModel.types().canConnect(QStringLiteral("core.exec"), toInType);
+			if (!bindToIn)
+			{
+				for (const Core::FunctionParam &p : disp.params)
+				{
+					if (m_bpModel.types().canConnect(p.typeId, toInType))
+					{
+						bindToIn = true;
+						break;
+					}
+				}
+			}
+			tryAddDisp(QStringLiteral("core.event.bind_dispatcher"), QStringLiteral("Bind %1").arg(disp.name), bindFromOut && bindToIn);
+		}
+
 		// 3. Catalog nodes
 		const auto matches = m_bpModel.catalog().searchNodes(trimmed, &m_bpModel.types(), fromOutType, toInType);
 		for (const Core::NodeDescriptor *desc : matches)
@@ -475,7 +549,9 @@ QMenu *BlueprintGraphicsScene::buildActionMenu(
 				desc->id == QStringLiteral("core.var.set") ||
 				desc->id == QStringLiteral("core.func.entry") ||
 				desc->id == QStringLiteral("core.func.call") ||
-				desc->id == QStringLiteral("core.func.return"))
+				desc->id == QStringLiteral("core.func.return") ||
+				desc->id == QStringLiteral("core.event.call_dispatcher") ||
+				desc->id == QStringLiteral("core.event.bind_dispatcher"))
 			{
 				continue;
 			}
@@ -550,20 +626,38 @@ void BlueprintGraphicsScene::spawnAndMaybeConnect(
 	const QString &descriptorId,
 	const QString &variableId,
 	const QString &graphId,
+	const QString &dispatcherId,
 	const QPointF &scenePos,
 	QtNodes::NodeId srcNodeId,
 	QtNodes::PortType srcPortType,
-	QtNodes::PortIndex srcPortIndex)
+	QtNodes::PortIndex srcPortIndex,
+	const Core::TypeId &fromOutType)
 {
 	QtNodes::NodeId newNodeId = QtNodes::InvalidNodeId;
-	if (!variableId.isEmpty() || !graphId.isEmpty())
+	QJsonObject customProps;
+	if (!variableId.isEmpty())
+		customProps[QStringLiteral("variableId")] = variableId;
+	if (!graphId.isEmpty())
+		customProps[QStringLiteral("graphId")] = graphId;
+	if (!dispatcherId.isEmpty())
+		customProps[QStringLiteral("dispatcherId")] = dispatcherId;
+
+	if (descriptorId == QStringLiteral("core.flow.switch_enum") && !fromOutType.isEmpty())
 	{
-		QJsonObject props;
-		if (!variableId.isEmpty())
-			props[QStringLiteral("variableId")] = variableId;
-		if (!graphId.isEmpty())
-			props[QStringLiteral("graphId")] = graphId;
-		newNodeId = m_bpModel.addNodeWithProperties(descriptorId, scenePos, props);
+		if (const Core::TypeDescriptor *td = m_bpModel.types().findType(fromOutType);
+			td && td->valueEditorKind == QStringLiteral("enum"))
+		{
+			customProps[QStringLiteral("enumTypeId")] = fromOutType;
+			QJsonArray seedCases;
+			for (int i = 0; i < td->enumValues.size() && i < 8; ++i)
+				seedCases.append(td->enumValues[i]);
+			customProps[QStringLiteral("cases")] = seedCases;
+		}
+	}
+
+	if (!customProps.isEmpty())
+	{
+		newNodeId = m_bpModel.addNodeWithProperties(descriptorId, scenePos, customProps);
 	}
 	else
 	{

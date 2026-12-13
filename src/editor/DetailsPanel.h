@@ -30,6 +30,7 @@ public Q_SLOTS:
 	void inspectNode(QtNodes::NodeId nodeId);
 	void inspectVariable(const QString &variableId);
 	void inspectFunction(const QString &graphId);
+	void inspectEventDispatcher(const QString &dispatcherId);
 	void inspectCommentBox(quint64 commentId);
 	void inspectClassSettings();
 	void refresh();
@@ -45,6 +46,7 @@ private:
 		ClassSettings,
 		Variable,
 		Function,
+		EventDispatcher,
 		CommentBox,
 		Node
 	};
@@ -61,6 +63,7 @@ private:
 	QtNodes::NodeId m_nodeId = QtNodes::InvalidNodeId;
 	QString m_variableId;
 	QString m_functionGraphId;
+	QString m_dispatcherId;
 	quint64 m_commentId = 0;
 	bool m_updatingFromUi = false;
 };
