@@ -12,8 +12,6 @@
 
 #include <vector>
 
-class QKeyEvent;
-
 namespace LogicGraph::Editor
 {
 
@@ -39,14 +37,13 @@ public:
 	void syncCommentBoxes();
 	std::vector<quint64> selectedCommentIds() const;
 	void selectCommentBox(quint64 commentId);
+	void selectItems(const std::vector<QtNodes::NodeId> &nodeIds, const std::vector<quint64> &commentIds);
 	void deleteSelectedCommentBoxes();
 	bool isRebuildingPorts() const { return m_rebuildingPorts; }
 
 Q_SIGNALS:
 	void commentBoxSelected(quint64 commentId);
-
-protected:
-	void keyPressEvent(QKeyEvent *event) override;
+	void pasteRequested(const QPointF &scenePos);
 
 private:
 	void onAfterModelReset();

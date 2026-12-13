@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../codegen/ICodegenBackend.h"
+#include "../core/BlueprintClipboard.h"
 #include "../core/BlueprintGraph.h"
 #include "../core/NodeCatalog.h"
 #include "../core/TypeSystem.h"
@@ -15,12 +16,22 @@
 #include <QSize>
 #include <QString>
 #include <QStringList>
+#include <QUndoStack>
 
 #include <optional>
 #include <vector>
 
 namespace LogicGraph::Editor
 {
+
+class DocumentSnapshotCommand;
+
+enum class UndoMergeMode
+{
+	None,
+	NodeMove,
+	InspectorEdit
+};
 
 class BlueprintGraphModel final : public QtNodes::AbstractGraphModel
 {
@@ -120,6 +131,24 @@ public:
 	void loadDocument(Core::BlueprintDocument doc);
 	void clearDocument();
 
+	QUndoStack &undoStack() { return m_undoStack; }
+	const QUndoStack &undoStack() const { return m_undoStack; }
+	void beginUndoTransaction(
+		const QString &label,
+		UndoMergeMode mergeMode = UndoMergeMode::None,
+		const QString &mergeTargetKey = {});
+	void endUndoTransaction();
+	void cancelUndoTransaction();
+	void breakUndoMerge();
+	void clearUndoHistory();
+	void setUndoClean();
+	bool isRestoringUndoSnapshot() const { return m_restoringSnapshot; }
+
+	Core::PasteResult pasteClipboardPayload(
+		const Core::ClipboardPayload &payload,
+		const QPointF &delta,
+		const QString &undoLabel = QStringLiteral("Paste"));
+
 	int reloadExternalCatalogs(const QStringList &catalogDirs);
 	const QStringList &catalogSearchDirs() const { return m_catalogDirs; }
 
@@ -144,6 +173,17 @@ Q_SIGNALS:
 	void aboutToRebuildNodePorts(QtNodes::NodeId nodeId);
 
 private:
+	friend class DocumentSnapshotCommand;
+
+	struct UndoSnapshot
+	{
+		Core::BlueprintDocument doc;
+		QString activeGraphId;
+	};
+
+	void restoreUndoSnapshot(const UndoSnapshot &snapshot);
+	int computeMergeKey(UndoMergeMode mode, const QString &targetKey) const;
+
 	int findPortIndex(QtNodes::NodeId nodeId, QtNodes::PortType portType, const QString &pinId) const;
 	bool wouldCreateDataCycle(QtNodes::NodeId outNodeId, QtNodes::NodeId inNodeId) const;
 	void pruneInvalidWiresInGraph(Core::FunctionGraph &graph, const QString &onlyTouchingNodeDescId = {}, const QString &onlyMatchingGraphId = {});
@@ -158,6 +198,43 @@ private:
 	QHash<QtNodes::NodeId, QSize> m_nodeSizes;
 	QHash<QtNodes::NodeId, QtNodes::NodeValidationState> m_validationStates;
 	std::vector<Codegen::CompileDiagnostic> m_lastDiagnostics;
+
+	QUndoStack m_undoStack;
+	int m_txDepth = 0;
+	bool m_txActive = false;
+	bool m_restoringSnapshot = false;
+	QString m_txLabel;
+	UndoMergeMode m_txMergeMode = UndoMergeMode::None;
+	QString m_txMergeTargetKey;
+	UndoSnapshot m_txBefore;
+	quint32 m_mergeEpoch = 1;
+};
+
+class ScopedUndoTransaction final
+{
+public:
+	ScopedUndoTransaction(
+		BlueprintGraphModel *model,
+		const QString &label,
+		UndoMergeMode mergeMode = UndoMergeMode::None,
+		const QString &mergeTargetKey = {})
+		: m_model(model)
+	{
+		if (m_model)
+			m_model->beginUndoTransaction(label, mergeMode, mergeTargetKey);
+	}
+
+	~ScopedUndoTransaction()
+	{
+		if (m_model)
+			m_model->endUndoTransaction();
+	}
+
+	ScopedUndoTransaction(const ScopedUndoTransaction &) = delete;
+	ScopedUndoTransaction &operator=(const ScopedUndoTransaction &) = delete;
+
+private:
+	BlueprintGraphModel *m_model = nullptr;
 };
 
 } // namespace LogicGraph::Editor

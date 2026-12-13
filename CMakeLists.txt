@@ -109,6 +109,8 @@ set(CORE_SOURCES
 	src/core/CoreNodes.cpp
 	src/core/BlueprintGraph.h
 	src/core/BlueprintGraph.cpp
+	src/core/BlueprintClipboard.h
+	src/core/BlueprintClipboard.cpp
 	src/codegen/ICodegenBackend.h
 	src/codegen/CSharpComponentBackend.h
 	src/codegen/CSharpComponentBackend.cpp

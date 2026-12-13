@@ -37,6 +37,15 @@ CommentBoxGraphicsItem::CommentBoxGraphicsItem(
 	syncFromModel();
 }
 
+CommentBoxGraphicsItem::~CommentBoxGraphicsItem()
+{
+	if (m_undoTxOpen)
+	{
+		m_model.cancelUndoTransaction();
+		m_undoTxOpen = false;
+	}
+}
+
 void CommentBoxGraphicsItem::syncFromModel()
 {
 	const Core::CommentBox *box = m_model.findCommentBox(m_commentId);
@@ -151,13 +160,15 @@ void CommentBoxGraphicsItem::mousePressEvent(QGraphicsSceneMouseEvent *event)
 		m_dragMode = DragMode::Resize;
 		m_dragStartScenePos = event->scenePos();
 		m_initialSize = m_size;
+		m_model.beginUndoTransaction(QStringLiteral("Resize Comment"));
+		m_undoTxOpen = true;
 		event->accept();
 		return;
 	}
 
 	if (headerRect().contains(event->pos()))
 	{
-		if (scene())
+		if (!(event->modifiers() & Qt::ControlModifier) && !isSelected() && scene())
 			scene()->clearSelection();
 		setSelected(true);
 		Q_EMIT commentSelected(m_commentId);
@@ -166,6 +177,8 @@ void CommentBoxGraphicsItem::mousePressEvent(QGraphicsSceneMouseEvent *event)
 		m_dragStartScenePos = event->scenePos();
 		m_initialPos = pos();
 		m_draggedNodes.clear();
+		m_model.beginUndoTransaction(QStringLiteral("Move Comment"));
+		m_undoTxOpen = true;
 
 		if (scene() && !(event->modifiers() & Qt::AltModifier))
 		{
@@ -227,6 +240,11 @@ void CommentBoxGraphicsItem::mouseReleaseEvent(QGraphicsSceneMouseEvent *event)
 		m_dragMode = DragMode::None;
 		m_draggedNodes.clear();
 		m_model.updateCommentBox(m_commentId, m_title, pos(), m_size, m_color.name());
+		if (m_undoTxOpen)
+		{
+			m_model.endUndoTransaction();
+			m_undoTxOpen = false;
+		}
 		event->accept();
 		return;
 	}

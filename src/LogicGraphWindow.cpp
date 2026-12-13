@@ -17,10 +17,13 @@
 #include <editor/UnigineAssetManager.h>
 #include <editor/UnigineSelection.h>
 
-#include <QtNodes/UndoCommands>
+#include <QtNodes/internal/ConnectionGraphicsObject.hpp>
+#include <QtNodes/internal/ConnectionState.hpp>
 #include <QtNodes/internal/NodeGraphicsObject.hpp>
 
 #include <QAction>
+#include <QApplication>
+#include <QClipboard>
 #include <QCursor>
 #include <QDesktopServices>
 #include <QDir>
@@ -34,6 +37,7 @@
 #include <QJsonObject>
 #include <QMenu>
 #include <QMessageBox>
+#include <QMimeData>
 #include <QProcess>
 #include <QPushButton>
 #include <QRegularExpression>
@@ -263,7 +267,7 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	toolbar->setObjectName(QStringLiteral("LogicGraphToolBar"));
 	toolbar->setMovable(false);
 
-	// Left group: File ▾, Save, Undo, Redo, Compile, Attach [, Open Asset]
+	// Left group: File ▾, Edit ▾, Save, Undo, Redo, Compile, Attach [, Open Asset]
 	auto *fileBtn = new QToolButton(toolbar);
 	fileBtn->setText(QStringLiteral("File"));
 	fileBtn->setPopupMode(QToolButton::InstantPopup);
@@ -282,11 +286,97 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	fileBtn->setMenu(fileMenu);
 	toolbar->addWidget(fileBtn);
 
+	auto *editBtn = new QToolButton(toolbar);
+	editBtn->setText(QStringLiteral("Edit"));
+	editBtn->setPopupMode(QToolButton::InstantPopup);
+	editBtn->setAutoRaise(true);
+	editBtn->setToolButtonStyle(Qt::ToolButtonTextOnly);
+	editBtn->setProperty("lgMenuBtn", true);
+	auto *editMenu = new QMenu(editBtn);
+	QAction *editUndoAct = editMenu->addAction(QStringLiteral("Undo (Ctrl+Z)"), &m_graphModel->undoStack(), &QUndoStack::undo);
+	QAction *editRedoAct = editMenu->addAction(QStringLiteral("Redo (Ctrl+Y)"), &m_graphModel->undoStack(), &QUndoStack::redo);
+	editMenu->addSeparator();
+	QAction *editCutAct = editMenu->addAction(QStringLiteral("Cut (Ctrl+X)"), this, &LogicGraphWindow::onCutSelected);
+	QAction *editCopyAct = editMenu->addAction(QStringLiteral("Copy (Ctrl+C)"), this, &LogicGraphWindow::onCopySelected);
+	QAction *editPasteAct = editMenu->addAction(QStringLiteral("Paste (Ctrl+V)"), this, &LogicGraphWindow::onPasteClipboard);
+	QAction *editDupAct = editMenu->addAction(QStringLiteral("Duplicate (Ctrl+D)"), this, &LogicGraphWindow::onDuplicateSelectedNodes);
+	QAction *editDelAct = editMenu->addAction(QStringLiteral("Delete (Del)"), this, &LogicGraphWindow::onDeleteSelected);
+	editMenu->addSeparator();
+	editMenu->addAction(QStringLiteral("Add Comment Box (C)"), this, &LogicGraphWindow::onAddCommentBox);
+
+	connect(editMenu, &QMenu::aboutToShow, this, [this, editUndoAct, editRedoAct, editCutAct, editCopyAct, editPasteAct, editDupAct, editDelAct]() {
+		const bool canUndo = m_graphModel && m_graphModel->undoStack().canUndo();
+		const bool canRedo = m_graphModel && m_graphModel->undoStack().canRedo();
+		const QString undoTxt = m_graphModel ? m_graphModel->undoStack().undoText() : QString();
+		const QString redoTxt = m_graphModel ? m_graphModel->undoStack().redoText() : QString();
+		editUndoAct->setEnabled(canUndo);
+		editUndoAct->setText(undoTxt.isEmpty() ? QStringLiteral("Undo (Ctrl+Z)") : QStringLiteral("Undo %1 (Ctrl+Z)").arg(undoTxt));
+		editRedoAct->setEnabled(canRedo);
+		editRedoAct->setText(redoTxt.isEmpty() ? QStringLiteral("Redo (Ctrl+Y)") : QStringLiteral("Redo %1 (Ctrl+Y)").arg(redoTxt));
+
+		bool hasCopyable = false;
+		bool hasCompleteWire = false;
+		if (m_scene && m_graphModel)
+		{
+			hasCopyable = !m_scene->selectedCommentIds().empty();
+			if (!hasCopyable)
+			{
+				for (QtNodes::NodeGraphicsObject *ngo : m_scene->selectedNodes())
+				{
+					if (!ngo)
+						continue;
+					const Core::NodeInstance *ni = m_graphModel->activeGraph().findNode(static_cast<quint64>(ngo->nodeId()));
+					if (ni && ni->descriptorId != QStringLiteral("core.func.entry"))
+					{
+						hasCopyable = true;
+						break;
+					}
+				}
+			}
+			for (QGraphicsItem *item : m_scene->selectedItems())
+			{
+				if (auto *cgo = qgraphicsitem_cast<QtNodes::ConnectionGraphicsObject *>(item))
+				{
+					if (cgo->connectionState().requiredPort() == QtNodes::PortType::None)
+					{
+						hasCompleteWire = true;
+						break;
+					}
+				}
+			}
+		}
+
+		editCutAct->setEnabled(hasCopyable);
+		editCopyAct->setEnabled(hasCopyable);
+		editDupAct->setEnabled(hasCopyable);
+		editPasteAct->setEnabled(hasValidClipboardPayload());
+		editDelAct->setEnabled(hasCopyable || hasCompleteWire);
+	});
+	editBtn->setMenu(editMenu);
+	toolbar->addWidget(editBtn);
+
 	toolbar->addAction(QStringLiteral("Save"), this, &LogicGraphWindow::onSaveGraph);
 	toolbar->addSeparator();
 
-	toolbar->addAction(m_scene->undoStack().createUndoAction(this, QStringLiteral("Undo")));
-	toolbar->addAction(m_scene->undoStack().createRedoAction(this, QStringLiteral("Redo")));
+	QAction *undoAct = toolbar->addAction(QStringLiteral("Undo"), &m_graphModel->undoStack(), &QUndoStack::undo);
+	undoAct->setEnabled(false);
+	undoAct->setToolTip(QStringLiteral("Undo (Ctrl+Z)"));
+	connect(&m_graphModel->undoStack(), &QUndoStack::canUndoChanged, undoAct, &QAction::setEnabled);
+	connect(&m_graphModel->undoStack(), &QUndoStack::undoTextChanged, undoAct, [undoAct](const QString &txt) {
+		undoAct->setToolTip(txt.isEmpty()
+			? QStringLiteral("Undo (Ctrl+Z)")
+			: QStringLiteral("Undo %1 (Ctrl+Z)").arg(txt));
+	});
+
+	QAction *redoAct = toolbar->addAction(QStringLiteral("Redo"), &m_graphModel->undoStack(), &QUndoStack::redo);
+	redoAct->setEnabled(false);
+	redoAct->setToolTip(QStringLiteral("Redo (Ctrl+Y)"));
+	connect(&m_graphModel->undoStack(), &QUndoStack::canRedoChanged, redoAct, &QAction::setEnabled);
+	connect(&m_graphModel->undoStack(), &QUndoStack::redoTextChanged, redoAct, [redoAct](const QString &txt) {
+		redoAct->setToolTip(txt.isEmpty()
+			? QStringLiteral("Redo (Ctrl+Y)")
+			: QStringLiteral("Redo %1 (Ctrl+Y)").arg(txt));
+	});
 	toolbar->addSeparator();
 
 	QAction *compileAct = toolbar->addAction(QStringLiteral("Compile"), this, &LogicGraphWindow::onCompileBlueprint);
@@ -430,8 +520,14 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	connect(m_view, &LogicGraphView::eventDispatcherDropped, this, &LogicGraphWindow::onEventDispatcherDropped);
 	connect(m_view, &LogicGraphView::draftConnectionDroppedOnCanvas, this, &LogicGraphWindow::onDraftConnectionDropped);
 	connect(m_view, &LogicGraphView::connectionDoubleClicked, this, &LogicGraphWindow::onConnectionDoubleClicked);
+	connect(m_view, &LogicGraphView::deleteSelectionRequested, this, &LogicGraphWindow::onDeleteSelected);
+	connect(m_view, &LogicGraphView::selectionContextMenuRequested, this, &LogicGraphWindow::onSelectionContextMenu);
+	connect(m_view, &LogicGraphView::dragGestureBoundary, m_graphModel.get(), &Editor::BlueprintGraphModel::breakUndoMerge);
 	connect(m_view, &LogicGraphView::csharpFilesDropped, this, &LogicGraphWindow::onCSharpFilesDropped);
 	connect(m_view, &LogicGraphView::graphFileDropped, this, &LogicGraphWindow::onGraphFileDropped);
+	connect(m_scene, &Editor::BlueprintGraphicsScene::pasteRequested, this, [this](const QPointF &pos) {
+		onPasteClipboardAt(pos, true);
+	});
 
 	connect(m_myBlueprint, &Editor::MyBlueprintPanel::variableSelected, m_detailsPanel, &Editor::DetailsPanel::inspectVariable);
 	connect(m_myBlueprint, &Editor::MyBlueprintPanel::variableDoubleClicked, this, &LogicGraphWindow::onVariableDoubleClicked);
@@ -463,41 +559,22 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 		}
 	});
 
-	auto markModelDirty = [this]() {
+	connect(&m_graphModel->undoStack(), &QUndoStack::cleanChanged, this, [this](bool clean) {
 		if (!m_suppressDirtyTracking)
-			markDirty(true);
-	};
+			markDirty(m_forceDirtyUntilSave || !clean);
+	});
 
-	connect(m_graphModel.get(), &QtNodes::AbstractGraphModel::nodeCreated, this, [this, markModelDirty](QtNodes::NodeId) {
-		markModelDirty();
+	connect(m_graphModel.get(), &QtNodes::AbstractGraphModel::nodeCreated, this, [this](QtNodes::NodeId) {
 		updateStatusBar();
 	});
-	connect(m_graphModel.get(), &QtNodes::AbstractGraphModel::nodeDeleted, this, [this, markModelDirty](QtNodes::NodeId) {
-		markModelDirty();
+	connect(m_graphModel.get(), &QtNodes::AbstractGraphModel::nodeDeleted, this, [this](QtNodes::NodeId) {
 		updateStatusBar();
 	});
-	connect(m_graphModel.get(), &QtNodes::AbstractGraphModel::connectionCreated, this, [markModelDirty](QtNodes::ConnectionId const &) {
-		markModelDirty();
-	});
-	connect(m_graphModel.get(), &QtNodes::AbstractGraphModel::connectionDeleted, this, [markModelDirty](QtNodes::ConnectionId const &) {
-		markModelDirty();
-	});
-	connect(m_graphModel.get(), &QtNodes::AbstractGraphModel::nodePositionUpdated, this, [markModelDirty](QtNodes::NodeId) {
-		markModelDirty();
-	});
-	connect(m_graphModel.get(), &Editor::BlueprintGraphModel::variablesChanged, this, markModelDirty);
-	connect(m_graphModel.get(), &Editor::BlueprintGraphModel::eventDispatchersChanged, this, markModelDirty);
-	connect(m_graphModel.get(), &Editor::BlueprintGraphModel::commentsChanged, this, markModelDirty);
-	connect(m_graphModel.get(), &Editor::BlueprintGraphModel::commentBoxUpdated, this, [markModelDirty](quint64) {
-		markModelDirty();
-	});
-	connect(m_graphModel.get(), &Editor::BlueprintGraphModel::documentMetaChanged, this, [this, markModelDirty]() {
-		markModelDirty();
+	connect(m_graphModel.get(), &Editor::BlueprintGraphModel::documentMetaChanged, this, [this]() {
 		updateWindowTitle();
 		updateStatusBar();
 	});
-	connect(m_graphModel.get(), &Editor::BlueprintGraphModel::graphsChanged, this, [this, markModelDirty]() {
-		markModelDirty();
+	connect(m_graphModel.get(), &Editor::BlueprintGraphModel::graphsChanged, this, [this]() {
 		rebuildGraphTabs();
 	});
 	connect(m_graphModel.get(), &Editor::BlueprintGraphModel::activeGraphChanged, this, [this](const QString &) {
@@ -514,10 +591,22 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	connect(saveSc, &QShortcut::activated, this, &LogicGraphWindow::onSaveGraph);
 	auto *saveAsSc = new QShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_S), this, nullptr, nullptr, Qt::WidgetWithChildrenShortcut);
 	connect(saveAsSc, &QShortcut::activated, this, &LogicGraphWindow::onSaveGraphAs);
+	auto *undoSc = new QShortcut(QKeySequence::Undo, this, nullptr, nullptr, Qt::WidgetWithChildrenShortcut);
+	connect(undoSc, &QShortcut::activated, &m_graphModel->undoStack(), &QUndoStack::undo);
+	auto *redoSc = new QShortcut(QKeySequence::Redo, this, nullptr, nullptr, Qt::WidgetWithChildrenShortcut);
+	connect(redoSc, &QShortcut::activated, &m_graphModel->undoStack(), &QUndoStack::redo);
+	auto *redoShiftSc = new QShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Z), this, nullptr, nullptr, Qt::WidgetWithChildrenShortcut);
+	connect(redoShiftSc, &QShortcut::activated, &m_graphModel->undoStack(), &QUndoStack::redo);
 	auto *compileF7Sc = new QShortcut(QKeySequence(Qt::Key_F7), this, nullptr, nullptr, Qt::WidgetWithChildrenShortcut);
 	connect(compileF7Sc, &QShortcut::activated, this, &LogicGraphWindow::onCompileBlueprint);
 	auto *compileCtrlBSc = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_B), this, nullptr, nullptr, Qt::WidgetWithChildrenShortcut);
 	connect(compileCtrlBSc, &QShortcut::activated, this, &LogicGraphWindow::onCompileBlueprint);
+	auto *copySc = new QShortcut(QKeySequence::Copy, m_view, nullptr, nullptr, Qt::WidgetWithChildrenShortcut);
+	connect(copySc, &QShortcut::activated, this, &LogicGraphWindow::onCopySelected);
+	auto *cutSc = new QShortcut(QKeySequence::Cut, m_view, nullptr, nullptr, Qt::WidgetWithChildrenShortcut);
+	connect(cutSc, &QShortcut::activated, this, &LogicGraphWindow::onCutSelected);
+	auto *pasteSc = new QShortcut(QKeySequence::Paste, m_view, nullptr, nullptr, Qt::WidgetWithChildrenShortcut);
+	connect(pasteSc, &QShortcut::activated, this, &LogicGraphWindow::onPasteClipboard);
 	auto *dupSc = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_D), m_view, nullptr, nullptr, Qt::WidgetWithChildrenShortcut);
 	connect(dupSc, &QShortcut::activated, this, &LogicGraphWindow::onDuplicateSelectedNodes);
 	auto *frameSc = new QShortcut(QKeySequence(Qt::Key_F), m_view, nullptr, nullptr, Qt::WidgetWithChildrenShortcut);
@@ -670,6 +759,9 @@ LogicGraphWindow::~LogicGraphWindow()
 	if (m_view)
 		m_view->setScene(nullptr);
 
+	if (m_graphModel)
+		m_graphModel->clearUndoHistory();
+
 	if (m_scene)
 	{
 		m_scene->undoStack().clear();
@@ -770,7 +862,7 @@ void LogicGraphWindow::onNewGraph()
 		return;
 	clearPendingAttach();
 	m_suppressDirtyTracking = true;
-	m_scene->clearScene();
+	m_forceDirtyUntilSave = false;
 	m_graphModel->clearDocument();
 	m_compileOutput->clear();
 	m_currentFilePath.clear();
@@ -803,7 +895,7 @@ void LogicGraphWindow::onCreateNewGraphAsset()
 	freshDoc.outputDirectory = Editor::UnigineBridge::toVirtualAssetPath(QFileInfo(filePath).absolutePath());
 
 	m_suppressDirtyTracking = true;
-	m_scene->clearScene();
+	m_forceDirtyUntilSave = false;
 	m_compileOutput->clear();
 	m_graphModel->loadDocument(std::move(freshDoc));
 	m_lastCompiledCsVirtualPath.clear();
@@ -958,16 +1050,19 @@ void LogicGraphWindow::onAutoLayout()
 	constexpr double kColSpacingX = 320.0;
 	constexpr double kRowSpacingY = 175.0;
 
-	for (int col = 0; col <= maxLayer; ++col)
 	{
-		auto &nodesInCol = columns[col];
-		std::sort(nodesInCol.begin(), nodesInCol.end());
-		const double totalH = static_cast<double>(nodesInCol.size()) * kRowSpacingY;
-		for (size_t row = 0; row < nodesInCol.size(); ++row)
+		Editor::ScopedUndoTransaction tx(m_graphModel.get(), QStringLiteral("Auto Layout"));
+		for (int col = 0; col <= maxLayer; ++col)
 		{
-			const double x = static_cast<double>(col) * kColSpacingX;
-			const double y = static_cast<double>(row) * kRowSpacingY - totalH * 0.5;
-			m_graphModel->setNodeData(nodesInCol[row], QtNodes::NodeRole::Position, QPointF(x, y));
+			auto &nodesInCol = columns[col];
+			std::sort(nodesInCol.begin(), nodesInCol.end());
+			const double totalH = static_cast<double>(nodesInCol.size()) * kRowSpacingY;
+			for (size_t row = 0; row < nodesInCol.size(); ++row)
+			{
+				const double x = static_cast<double>(col) * kColSpacingX;
+				const double y = static_cast<double>(row) * kRowSpacingY - totalH * 0.5;
+				m_graphModel->setNodeData(nodesInCol[row], QtNodes::NodeRole::Position, QPointF(x, y));
+			}
 		}
 	}
 
@@ -980,7 +1075,7 @@ void LogicGraphWindow::onSpawnDemoBlueprint()
 		return;
 	clearPendingAttach();
 	m_suppressDirtyTracking = true;
-	m_scene->clearScene();
+	m_forceDirtyUntilSave = false;
 	m_currentFilePath.clear();
 	m_lastCompiledCsVirtualPath.clear();
 	m_compileOutput->clear();
@@ -1357,10 +1452,17 @@ void LogicGraphWindow::onSpawnNodeAtCenter(const QString &descriptorId)
 
 void LogicGraphWindow::onNodeTypeDropped(const QString &descriptorId, const QPointF &scenePos)
 {
-	if (descriptorId.isEmpty() || !m_scene)
+	if (descriptorId.isEmpty() || !m_graphModel)
 		return;
 
-	m_scene->undoStack().push(new QtNodes::CreateCommand(m_scene, descriptorId, scenePos));
+	const QtNodes::NodeId nid = m_graphModel->addNodeWithProperties(descriptorId, scenePos, {});
+	if (nid != QtNodes::InvalidNodeId)
+	{
+		if (m_scene)
+			m_scene->selectItems({nid}, {});
+		if (m_detailsPanel)
+			m_detailsPanel->inspectNode(nid);
+	}
 	updateStatusBar();
 }
 
@@ -1553,72 +1655,292 @@ void LogicGraphWindow::rebuildGraphTabs()
 	m_graphTabs->blockSignals(blocked);
 }
 
+bool LogicGraphWindow::hasValidClipboardPayload() const
+{
+	return readClipboardPayload().has_value();
+}
+
+std::optional<Core::ClipboardPayload> LogicGraphWindow::readClipboardPayload(QByteArray *rawOut) const
+{
+	const QClipboard *cb = QApplication::clipboard();
+	if (!cb)
+		return std::nullopt;
+	const QMimeData *mime = cb->mimeData();
+	if (!mime)
+		return std::nullopt;
+
+	const QString fmt = QString::fromLatin1(Core::kClipboardMimeFormat);
+	if (mime->hasFormat(fmt))
+	{
+		const QByteArray bytes = mime->data(fmt);
+		if (auto parsed = Core::parseClipboardJson(bytes))
+		{
+			if (rawOut)
+				*rawOut = bytes;
+			return parsed;
+		}
+	}
+	if (mime->hasText())
+	{
+		const QByteArray bytes = mime->text().toUtf8();
+		if (auto parsed = Core::parseClipboardJson(bytes))
+		{
+			if (rawOut)
+				*rawOut = bytes;
+			return parsed;
+		}
+	}
+	return std::nullopt;
+}
+
+void LogicGraphWindow::writeClipboardPayload(const Core::ClipboardPayload &payload)
+{
+	QClipboard *cb = QApplication::clipboard();
+	if (!cb)
+		return;
+	const QByteArray bytes = Core::clipboardPayloadToBytes(payload);
+	auto *mime = new QMimeData();
+	mime->setData(QString::fromLatin1(Core::kClipboardMimeFormat), bytes);
+	mime->setText(QString::fromUtf8(bytes));
+	cb->setMimeData(mime);
+}
+
+void LogicGraphWindow::onCopySelected()
+{
+	if (!m_scene || !m_graphModel)
+		return;
+
+	std::vector<quint64> nodeIds;
+	for (QtNodes::NodeGraphicsObject *ngo : m_scene->selectedNodes())
+	{
+		if (ngo)
+			nodeIds.push_back(static_cast<quint64>(ngo->nodeId()));
+	}
+	const std::vector<quint64> commentIds = m_scene->selectedCommentIds();
+
+	const auto payload = Core::serializeClipboardSelection(m_graphModel->activeGraph(), nodeIds, commentIds);
+	if (!payload)
+		return;
+
+	writeClipboardPayload(*payload);
+	m_consecutivePasteCount = 0;
+}
+
+void LogicGraphWindow::onCutSelected()
+{
+	if (!m_scene || !m_graphModel)
+		return;
+
+	std::vector<quint64> nodeIds;
+	for (QtNodes::NodeGraphicsObject *ngo : m_scene->selectedNodes())
+	{
+		if (ngo)
+			nodeIds.push_back(static_cast<quint64>(ngo->nodeId()));
+	}
+	const std::vector<quint64> commentIds = m_scene->selectedCommentIds();
+
+	const auto payload = Core::serializeClipboardSelection(m_graphModel->activeGraph(), nodeIds, commentIds);
+	if (!payload)
+		return;
+
+	writeClipboardPayload(*payload);
+	m_consecutivePasteCount = 0;
+
+	{
+		Editor::ScopedUndoTransaction tx(m_graphModel.get(), QStringLiteral("Cut"));
+		for (const Core::NodeInstance &ni : payload->nodes)
+			m_graphModel->deleteNode(static_cast<QtNodes::NodeId>(ni.id));
+		for (const Core::CommentBox &cb : payload->comments)
+			m_graphModel->removeCommentBox(cb.id);
+	}
+	updateStatusBar();
+}
+
+void LogicGraphWindow::onPasteClipboard()
+{
+	if (!m_view)
+		return;
+	const QPoint cursorViewPos = m_view->mapFromGlobal(QCursor::pos());
+	const QRect viewRect = m_view->viewport() ? m_view->viewport()->rect() : m_view->rect();
+	const QPoint targetViewPos = viewRect.contains(cursorViewPos) ? cursorViewPos : viewRect.center();
+	const QPointF anchor = m_view->mapToScene(targetViewPos);
+	onPasteClipboardAt(anchor, false);
+}
+
+void LogicGraphWindow::onPasteClipboardAt(const QPointF &sceneAnchor, bool exactAnchor)
+{
+	if (!m_scene || !m_graphModel)
+		return;
+
+	QByteArray raw;
+	const auto payload = readClipboardPayload(&raw);
+	if (!payload)
+		return;
+
+	if (!exactAnchor && raw == m_lastPasteRaw && (sceneAnchor - m_lastPasteAnchor).manhattanLength() < 8.0)
+		++m_consecutivePasteCount;
+	else
+		m_consecutivePasteCount = 0;
+
+	m_lastPasteRaw = raw;
+	m_lastPasteAnchor = sceneAnchor;
+
+	const QPointF cascade = exactAnchor
+		? QPointF()
+		: QPointF(32.0 * static_cast<double>(m_consecutivePasteCount), 32.0 * static_cast<double>(m_consecutivePasteCount));
+	const QPointF delta = (sceneAnchor + cascade) - Core::clipboardPayloadCenter(*payload);
+
+	const Core::PasteResult res = m_graphModel->pasteClipboardPayload(*payload, delta, QStringLiteral("Paste"));
+	if (res.createdNodeIds.empty() && res.createdCommentIds.empty())
+		return;
+
+	std::vector<QtNodes::NodeId> qtNodes;
+	qtNodes.reserve(res.createdNodeIds.size());
+	for (quint64 nid : res.createdNodeIds)
+		qtNodes.push_back(static_cast<QtNodes::NodeId>(nid));
+
+	m_scene->selectItems(qtNodes, res.createdCommentIds);
+	if (m_detailsPanel)
+	{
+		if (qtNodes.size() == 1 && res.createdCommentIds.empty())
+			m_detailsPanel->inspectNode(qtNodes.front());
+		else if (qtNodes.empty() && res.createdCommentIds.size() == 1)
+			m_detailsPanel->inspectCommentBox(res.createdCommentIds.front());
+	}
+	updateStatusBar();
+}
+
+void LogicGraphWindow::onDeleteSelected()
+{
+	if (!m_scene || !m_graphModel)
+		return;
+
+	std::vector<QtNodes::ConnectionId> connsToDelete;
+	std::vector<QtNodes::NodeId> nodesToDelete;
+	for (QGraphicsItem *item : m_scene->selectedItems())
+	{
+		if (auto *cgo = qgraphicsitem_cast<QtNodes::ConnectionGraphicsObject *>(item))
+		{
+			if (cgo->connectionState().requiredPort() == QtNodes::PortType::None)
+				connsToDelete.push_back(cgo->connectionId());
+		}
+		else if (auto *ngo = qgraphicsitem_cast<QtNodes::NodeGraphicsObject *>(item))
+		{
+			const Core::NodeInstance *ni = m_graphModel->activeGraph().findNode(static_cast<quint64>(ngo->nodeId()));
+			if (ni && ni->descriptorId != QStringLiteral("core.func.entry"))
+				nodesToDelete.push_back(ngo->nodeId());
+		}
+	}
+	const std::vector<quint64> commentsToDelete = m_scene->selectedCommentIds();
+
+	if (connsToDelete.empty() && nodesToDelete.empty() && commentsToDelete.empty())
+		return;
+
+	{
+		Editor::ScopedUndoTransaction tx(m_graphModel.get(), QStringLiteral("Delete Selection"));
+		for (const QtNodes::ConnectionId &cid : connsToDelete)
+		{
+			if (m_graphModel->connectionExists(cid))
+				m_graphModel->deleteConnection(cid);
+		}
+		for (QtNodes::NodeId nid : nodesToDelete)
+			m_graphModel->deleteNode(nid);
+		for (quint64 cid : commentsToDelete)
+			m_graphModel->removeCommentBox(cid);
+	}
+	updateStatusBar();
+}
+
+void LogicGraphWindow::onSelectionContextMenu(const QPointF &scenePos, const QPoint &globalPos)
+{
+	if (!m_scene || !m_graphModel)
+		return;
+
+	bool hasCopyable = !m_scene->selectedCommentIds().empty();
+	bool hasAnyNode = !m_scene->selectedNodes().empty();
+	if (!hasCopyable)
+	{
+		for (QtNodes::NodeGraphicsObject *ngo : m_scene->selectedNodes())
+		{
+			if (!ngo)
+				continue;
+			const Core::NodeInstance *ni = m_graphModel->activeGraph().findNode(static_cast<quint64>(ngo->nodeId()));
+			if (ni && ni->descriptorId != QStringLiteral("core.func.entry"))
+			{
+				hasCopyable = true;
+				break;
+			}
+		}
+	}
+
+	bool hasCompleteWire = false;
+	for (QGraphicsItem *item : m_scene->selectedItems())
+	{
+		if (auto *cgo = qgraphicsitem_cast<QtNodes::ConnectionGraphicsObject *>(item))
+		{
+			if (cgo->connectionState().requiredPort() == QtNodes::PortType::None)
+			{
+				hasCompleteWire = true;
+				break;
+			}
+		}
+	}
+
+	QMenu menu(this);
+	QAction *copyAct = menu.addAction(QStringLiteral("Copy (Ctrl+C)"), this, &LogicGraphWindow::onCopySelected);
+	copyAct->setEnabled(hasCopyable);
+	QAction *cutAct = menu.addAction(QStringLiteral("Cut (Ctrl+X)"), this, &LogicGraphWindow::onCutSelected);
+	cutAct->setEnabled(hasCopyable);
+	QAction *dupAct = menu.addAction(QStringLiteral("Duplicate (Ctrl+D)"), this, &LogicGraphWindow::onDuplicateSelectedNodes);
+	dupAct->setEnabled(hasCopyable);
+	QAction *pasteAct = menu.addAction(QStringLiteral("Paste (Ctrl+V)"), this, [this, scenePos]() {
+		onPasteClipboardAt(scenePos, true);
+	});
+	pasteAct->setEnabled(hasValidClipboardPayload());
+	menu.addSeparator();
+	if (hasAnyNode)
+		menu.addAction(QStringLiteral("Add Comment Around Selection (C)"), this, &LogicGraphWindow::onAddCommentBox);
+	QAction *delAct = menu.addAction(QStringLiteral("Delete (Del)"), this, &LogicGraphWindow::onDeleteSelected);
+	delAct->setEnabled(hasCopyable || hasCompleteWire);
+	menu.exec(globalPos);
+}
+
 void LogicGraphWindow::onDuplicateSelectedNodes()
 {
 	if (!m_scene || !m_graphModel)
 		return;
 
-	const auto selected = m_scene->selectedNodes();
-	if (selected.empty())
+	std::vector<quint64> nodeIds;
+	for (QtNodes::NodeGraphicsObject *ngo : m_scene->selectedNodes())
+	{
+		if (ngo)
+			nodeIds.push_back(static_cast<quint64>(ngo->nodeId()));
+	}
+	const std::vector<quint64> commentIds = m_scene->selectedCommentIds();
+
+	const auto payload = Core::serializeClipboardSelection(m_graphModel->activeGraph(), nodeIds, commentIds);
+	if (!payload)
 		return;
 
-	const Core::FunctionGraph &g = m_graphModel->activeGraph();
-	QHash<quint64, QtNodes::NodeId> oldToNew;
-	for (QtNodes::NodeGraphicsObject *ngo : selected)
-	{
-		if (!ngo)
-			continue;
-		const quint64 oldCoreId = static_cast<quint64>(ngo->nodeId());
-		const Core::NodeInstance *orig = g.findNode(oldCoreId);
-		if (!orig || orig->descriptorId == QStringLiteral("core.func.entry"))
-			continue;
-
-		const Core::NodeInstance origCopy = *orig;
-		const QPointF newPos = origCopy.position + QPointF(40.0, 40.0);
-		const QtNodes::NodeId newQtId = m_graphModel->addNodeWithProperties(origCopy.descriptorId, newPos, origCopy.properties);
-		if (newQtId != QtNodes::InvalidNodeId)
-		{
-			for (auto it = origCopy.pinDefaultValues.cbegin(); it != origCopy.pinDefaultValues.cend(); ++it)
-				m_graphModel->setPinDefaultValue(newQtId, it.key(), it.value());
-			oldToNew.insert(oldCoreId, newQtId);
-		}
-	}
-
-	if (oldToNew.isEmpty())
+	const Core::PasteResult res = m_graphModel->pasteClipboardPayload(
+		*payload,
+		QPointF(40.0, 40.0),
+		QStringLiteral("Duplicate"));
+	if (res.createdNodeIds.empty() && res.createdCommentIds.empty())
 		return;
 
-	auto findPinIndex = [&](QtNodes::NodeId nid, QtNodes::PortType dir, const QString &pinId) -> QtNodes::PortIndex {
-		const auto pins = m_graphModel->resolvedPins(nid, dir);
-		for (size_t i = 0; i < pins.size(); ++i)
-		{
-			if (pins[i].id == pinId)
-				return static_cast<QtNodes::PortIndex>(i);
-		}
-		return QtNodes::InvalidPortIndex;
-	};
+	std::vector<QtNodes::NodeId> qtNodes;
+	qtNodes.reserve(res.createdNodeIds.size());
+	for (quint64 nid : res.createdNodeIds)
+		qtNodes.push_back(static_cast<QtNodes::NodeId>(nid));
 
-	const std::vector<Core::Wire> wiresSnapshot = g.wires;
-	for (const Core::Wire &w : wiresSnapshot)
+	m_scene->selectItems(qtNodes, res.createdCommentIds);
+	if (m_detailsPanel)
 	{
-		if (!oldToNew.contains(w.fromNodeId) || !oldToNew.contains(w.toNodeId))
-			continue;
-		const QtNodes::NodeId newOut = oldToNew.value(w.fromNodeId);
-		const QtNodes::NodeId newIn = oldToNew.value(w.toNodeId);
-		const QtNodes::PortIndex outIdx = findPinIndex(newOut, QtNodes::PortType::Out, w.fromPinId);
-		const QtNodes::PortIndex inIdx = findPinIndex(newIn, QtNodes::PortType::In, w.toPinId);
-		if (outIdx != QtNodes::InvalidPortIndex && inIdx != QtNodes::InvalidPortIndex)
-		{
-			const QtNodes::ConnectionId cid{newOut, outIdx, newIn, inIdx};
-			if (m_graphModel->connectionPossible(cid))
-				m_graphModel->addConnection(cid);
-		}
-	}
-
-	m_scene->clearSelection();
-	for (QtNodes::NodeId newQtId : oldToNew.values())
-	{
-		if (auto *ngo = m_scene->nodeGraphicsObject(newQtId))
-			ngo->setSelected(true);
+		if (qtNodes.size() == 1 && res.createdCommentIds.empty())
+			m_detailsPanel->inspectNode(qtNodes.front());
+		else if (qtNodes.empty() && res.createdCommentIds.size() == 1)
+			m_detailsPanel->inspectCommentBox(res.createdCommentIds.front());
 	}
 	updateStatusBar();
 }
@@ -1840,6 +2162,10 @@ bool LogicGraphWindow::saveToFile(const QString &filePath)
 	Editor::UnigineBridge::notifyAssetSaved(m_currentFilePath);
 	if (m_palette)
 		m_palette->refreshProjectBlueprints();
+	m_forceDirtyUntilSave = false;
+	m_suppressDirtyTracking = true;
+	m_graphModel->setUndoClean();
+	m_suppressDirtyTracking = false;
 	markDirty(false);
 	updateWindowTitle();
 	updateStatusBar();
@@ -1897,7 +2223,7 @@ bool LogicGraphWindow::loadFromFile(const QString &filePath)
 
 	clearPendingAttach();
 	m_suppressDirtyTracking = true;
-	m_scene->clearScene();
+	m_forceDirtyUntilSave = migratedFromV1;
 	m_compileOutput->clear();
 	updateLogToggleText();
 	m_graphModel->loadDocument(std::move(*parsed));
@@ -1905,7 +2231,7 @@ bool LogicGraphWindow::loadFromFile(const QString &filePath)
 	m_lastCompiledCsVirtualPath.clear();
 	m_suppressDirtyTracking = false;
 
-	markDirty(migratedFromV1);
+	markDirty(m_forceDirtyUntilSave);
 	updateWindowTitle();
 	onFitView();
 	updateStatusBar();
@@ -1939,7 +2265,7 @@ void LogicGraphWindow::updateStatusBar()
 			.arg(m_graphModel->activeGraph().name)
 			.arg(nodeCount));
 	m_statusLabel->setToolTip(
-		QStringLiteral("Catalog: %1 nodes\nShortcuts: F7 / Ctrl+B Compile | Ctrl+S Save | F Frame | Ctrl+D Duplicate | C Comment")
+		QStringLiteral("Catalog: %1 nodes\nShortcuts: F7 / Ctrl+B Compile | Ctrl+S Save | Ctrl+Z/Y Undo/Redo | Ctrl+C/X/V Copy/Cut/Paste | Ctrl+D Duplicate | F Frame | C Comment")
 			.arg(m_graphModel->catalog().allNodes().size()));
 }
 

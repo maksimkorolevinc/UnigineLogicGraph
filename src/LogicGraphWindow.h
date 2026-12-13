@@ -1,9 +1,12 @@
 #pragma once
 
+#include "core/BlueprintClipboard.h"
+
 #include <QtNodes/Definitions>
 
 #include <UnigineCallback.h>
 
+#include <QByteArray>
 #include <QLabel>
 #include <QPoint>
 #include <QPointF>
@@ -12,6 +15,7 @@
 #include <QWidget>
 
 #include <memory>
+#include <optional>
 #include <vector>
 
 class QAction;
@@ -79,9 +83,18 @@ public Q_SLOTS:
 	void onSwitchActiveGraph(const QString &graphId);
 	void onConnectionDoubleClicked(QtNodes::ConnectionId const &connectionId, const QPointF &scenePos);
 	void onDuplicateSelectedNodes();
+	void onCopySelected();
+	void onCutSelected();
+	void onPasteClipboard();
+	void onDeleteSelected();
 	void onFrameSelectionOrFit();
 
 private:
+	void onPasteClipboardAt(const QPointF &sceneAnchor, bool exactAnchor);
+	void onSelectionContextMenu(const QPointF &scenePos, const QPoint &globalPos);
+	bool hasValidClipboardPayload() const;
+	std::optional<Core::ClipboardPayload> readClipboardPayload(QByteArray *rawOut = nullptr) const;
+	void writeClipboardPayload(const Core::ClipboardPayload &payload);
 	void rebuildGraphTabs();
 	bool saveToFile(const QString &filePath);
 	bool loadFromFile(const QString &filePath);
@@ -124,7 +137,11 @@ private:
 	QString m_pendingAttachCsVirtualPath;
 	std::vector<int> m_pendingAttachNodeIds;
 	bool m_dirty = false;
+	bool m_forceDirtyUntilSave = false;
 	bool m_suppressDirtyTracking = false;
+	QByteArray m_lastPasteRaw;
+	QPointF m_lastPasteAnchor;
+	int m_consecutivePasteCount = 0;
 	Unigine::EventConnections m_unigineConnections;
 };
 

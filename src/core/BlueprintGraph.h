@@ -25,6 +25,9 @@ struct VariableDecl
 	bool showInEditor = true;
 	QString category;
 	QString tooltip;
+
+	bool operator==(const VariableDecl &other) const;
+	bool operator!=(const VariableDecl &other) const { return !(*this == other); }
 };
 
 struct NodeInstance
@@ -34,6 +37,9 @@ struct NodeInstance
 	QPointF position;
 	QJsonObject properties;
 	QHash<QString, QJsonValue> pinDefaultValues;
+
+	bool operator==(const NodeInstance &other) const;
+	bool operator!=(const NodeInstance &other) const { return !(*this == other); }
 };
 
 struct Wire
@@ -43,6 +49,9 @@ struct Wire
 	QString fromPinId;
 	quint64 toNodeId = 0;
 	QString toPinId;
+
+	bool operator==(const Wire &other) const;
+	bool operator!=(const Wire &other) const { return !(*this == other); }
 };
 
 struct CommentBox
@@ -52,6 +61,9 @@ struct CommentBox
 	QPointF position;
 	QSizeF size{400.0, 260.0};
 	QString colorHex = QStringLiteral("#3B4252");
+
+	bool operator==(const CommentBox &other) const;
+	bool operator!=(const CommentBox &other) const { return !(*this == other); }
 };
 
 struct FunctionParam
@@ -60,6 +72,9 @@ struct FunctionParam
 	QString name;
 	TypeId typeId;
 	QJsonValue defaultValue;
+
+	bool operator==(const FunctionParam &other) const;
+	bool operator!=(const FunctionParam &other) const { return !(*this == other); }
 };
 
 struct EventDispatcherDecl
@@ -67,6 +82,9 @@ struct EventDispatcherDecl
 	QString id;
 	QString name;
 	std::vector<FunctionParam> params;
+
+	bool operator==(const EventDispatcherDecl &other) const;
+	bool operator!=(const EventDispatcherDecl &other) const { return !(*this == other); }
 };
 
 class FunctionGraph
@@ -97,6 +115,9 @@ public:
 
 	QJsonObject toJson() const;
 	static bool fromJson(const QJsonObject &json, FunctionGraph &out, QString *errorOut = nullptr);
+
+	bool operator==(const FunctionGraph &other) const;
+	bool operator!=(const FunctionGraph &other) const { return !(*this == other); }
 
 private:
 	quint64 nextId();
@@ -137,6 +158,9 @@ public:
 		const NodeCatalog &catalog,
 		const QString &fallbackClassName = {},
 		QString *summaryOut = nullptr);
+
+	bool operator==(const BlueprintDocument &other) const;
+	bool operator!=(const BlueprintDocument &other) const { return !(*this == other); }
 };
 
 } // namespace LogicGraph::Core

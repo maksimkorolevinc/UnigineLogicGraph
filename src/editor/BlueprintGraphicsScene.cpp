@@ -2,17 +2,20 @@
 #include "BlueprintGraphModel.h"
 #include "BlueprintPainters.h"
 #include "CommentBoxGraphicsItem.h"
+#include "../core/BlueprintClipboard.h"
 
-#include <QtNodes/UndoCommands>
-
+#include <QApplication>
+#include <QClipboard>
 #include <QEvent>
 #include <QJsonArray>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
+#include <QMimeData>
 #include <QPainter>
 #include <QPixmap>
+#include <QPushButton>
 #include <QTimer>
 #include <QTreeWidget>
 #include <QUndoStack>
@@ -100,7 +103,8 @@ BlueprintGraphicsScene::BlueprintGraphicsScene(BlueprintGraphModel &graphModel, 
 {
 	setNodePainter(std::make_unique<BlueprintNodePainter>());
 	setConnectionPainter(std::make_unique<BlueprintConnectionPainter>());
-	setGroupingEnabled(true);
+	setGroupingEnabled(false);
+	undoStack().setUndoLimit(1);
 
 	connect(&m_bpModel, &BlueprintGraphModel::aboutToRebuildNodePorts, this, [this](QtNodes::NodeId nodeId) {
 		m_pendingReselectNodeId = nodeId;
@@ -186,25 +190,28 @@ void BlueprintGraphicsScene::selectCommentBox(quint64 commentId)
 		item->setSelected(true);
 }
 
+void BlueprintGraphicsScene::selectItems(
+	const std::vector<QtNodes::NodeId> &nodeIds,
+	const std::vector<quint64> &commentIds)
+{
+	clearSelection();
+	for (QtNodes::NodeId nid : nodeIds)
+	{
+		if (auto *ngo = nodeGraphicsObject(nid))
+			ngo->setSelected(true);
+	}
+	for (quint64 cid : commentIds)
+	{
+		if (auto *item = m_commentItems.value(cid).data())
+			item->setSelected(true);
+	}
+}
+
 void BlueprintGraphicsScene::deleteSelectedCommentBoxes()
 {
 	const auto ids = selectedCommentIds();
 	for (quint64 id : ids)
 		m_bpModel.removeCommentBox(id);
-}
-
-void BlueprintGraphicsScene::keyPressEvent(QKeyEvent *event)
-{
-	if (event && (event->key() == Qt::Key_Delete || event->key() == Qt::Key_Backspace))
-	{
-		if (!selectedCommentIds().empty())
-		{
-			deleteSelectedCommentBoxes();
-			event->accept();
-			return;
-		}
-	}
-	QtNodes::BasicGraphicsScene::keyPressEvent(event);
 }
 
 QMenu *BlueprintGraphicsScene::createSceneMenu(QPointF const scenePos)
@@ -279,6 +286,32 @@ QMenu *BlueprintGraphicsScene::buildActionMenu(
 	hintLabel->setStyleSheet(QStringLiteral("QLabel { color: #9a9da3; font-size: 10px; }"));
 
 	layout->addWidget(headerLabel);
+
+	if (srcNodeId == QtNodes::InvalidNodeId)
+	{
+		bool canPaste = false;
+		if (const QClipboard *cb = QApplication::clipboard())
+		{
+			if (const QMimeData *mime = cb->mimeData())
+			{
+				const QString mimeFmt = QString::fromLatin1(Core::kClipboardMimeFormat);
+				if (mime->hasFormat(mimeFmt) && Core::parseClipboardJson(mime->data(mimeFmt)).has_value())
+					canPaste = true;
+				else if (mime->hasText() && Core::parseClipboardJson(mime->text().toUtf8()).has_value())
+					canPaste = true;
+			}
+		}
+		if (canPaste)
+		{
+			auto *pasteBtn = new QPushButton(QStringLiteral("Paste (Ctrl+V)"), container);
+			connect(pasteBtn, &QPushButton::clicked, menu, [this, menu, scenePos]() {
+				menu->close();
+				Q_EMIT pasteRequested(scenePos);
+			});
+			layout->addWidget(pasteBtn);
+		}
+	}
+
 	layout->addWidget(searchBox);
 	layout->addWidget(tree, 1);
 	layout->addWidget(hintLabel);
@@ -633,7 +666,7 @@ void BlueprintGraphicsScene::spawnAndMaybeConnect(
 	QtNodes::PortIndex srcPortIndex,
 	const Core::TypeId &fromOutType)
 {
-	QtNodes::NodeId newNodeId = QtNodes::InvalidNodeId;
+	ScopedUndoTransaction tx(&m_bpModel, QStringLiteral("Add Node"));
 	QJsonObject customProps;
 	if (!variableId.isEmpty())
 		customProps[QStringLiteral("variableId")] = variableId;
@@ -655,20 +688,7 @@ void BlueprintGraphicsScene::spawnAndMaybeConnect(
 		}
 	}
 
-	if (!customProps.isEmpty())
-	{
-		newNodeId = m_bpModel.addNodeWithProperties(descriptorId, scenePos, customProps);
-	}
-	else
-	{
-		undoStack().push(new QtNodes::CreateCommand(this, descriptorId, scenePos));
-		// Find the newly created node at scenePos (highest NodeId)
-		for (QtNodes::NodeId id : m_bpModel.allNodeIds())
-		{
-			if (newNodeId == QtNodes::InvalidNodeId || id > newNodeId)
-				newNodeId = id;
-		}
-	}
+	const QtNodes::NodeId newNodeId = m_bpModel.addNodeWithProperties(descriptorId, scenePos, customProps);
 
 	if (newNodeId == QtNodes::InvalidNodeId ||
 		srcNodeId == QtNodes::InvalidNodeId ||
@@ -691,7 +711,7 @@ void BlueprintGraphicsScene::spawnAndMaybeConnect(
 			: QtNodes::ConnectionId{newNodeId, idx, srcNodeId, srcPortIndex};
 		if (m_bpModel.connectionPossible(candidate))
 		{
-			undoStack().push(new QtNodes::ConnectCommand(this, candidate));
+			m_bpModel.addConnection(candidate);
 			break;
 		}
 	}

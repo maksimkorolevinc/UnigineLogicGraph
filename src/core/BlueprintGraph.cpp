@@ -1072,4 +1072,84 @@ std::optional<BlueprintDocument> BlueprintDocument::fromLegacyV1Json(
 	return doc;
 }
 
+bool VariableDecl::operator==(const VariableDecl &other) const
+{
+	return id == other.id &&
+		name == other.name &&
+		typeId == other.typeId &&
+		defaultValue == other.defaultValue &&
+		showInEditor == other.showInEditor &&
+		category == other.category &&
+		tooltip == other.tooltip;
+}
+
+bool NodeInstance::operator==(const NodeInstance &other) const
+{
+	return id == other.id &&
+		descriptorId == other.descriptorId &&
+		position == other.position &&
+		properties == other.properties &&
+		pinDefaultValues == other.pinDefaultValues;
+}
+
+bool Wire::operator==(const Wire &other) const
+{
+	return id == other.id &&
+		fromNodeId == other.fromNodeId &&
+		fromPinId == other.fromPinId &&
+		toNodeId == other.toNodeId &&
+		toPinId == other.toPinId;
+}
+
+bool CommentBox::operator==(const CommentBox &other) const
+{
+	return id == other.id &&
+		title == other.title &&
+		position == other.position &&
+		size == other.size &&
+		colorHex == other.colorHex;
+}
+
+bool FunctionParam::operator==(const FunctionParam &other) const
+{
+	return id == other.id &&
+		name == other.name &&
+		typeId == other.typeId &&
+		defaultValue == other.defaultValue;
+}
+
+bool EventDispatcherDecl::operator==(const EventDispatcherDecl &other) const
+{
+	return id == other.id &&
+		name == other.name &&
+		params == other.params;
+}
+
+bool FunctionGraph::operator==(const FunctionGraph &other) const
+{
+	return id == other.id &&
+		name == other.name &&
+		isEventGraph == other.isEventGraph &&
+		isPure == other.isPure &&
+		accessModifier == other.accessModifier &&
+		inputs == other.inputs &&
+		outputs == other.outputs &&
+		nodes == other.nodes &&
+		wires == other.wires &&
+		comments == other.comments;
+}
+
+bool BlueprintDocument::operator==(const BlueprintDocument &other) const
+{
+	return schemaVersion == other.schemaVersion &&
+		className == other.className &&
+		namespaceName == other.namespaceName &&
+		baseClass == other.baseClass &&
+		outputDirectory == other.outputDirectory &&
+		propertyGuid == other.propertyGuid &&
+		variables == other.variables &&
+		eventDispatchers == other.eventDispatchers &&
+		graphs == other.graphs;
+}
+
 } // namespace LogicGraph::Core

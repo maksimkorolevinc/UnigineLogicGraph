@@ -221,7 +221,15 @@ DetailsPanel::DetailsPanel(BlueprintGraphModel *model, QWidget *parent)
 				rebuildUi();
 				return;
 			}
-			inspectClassSettings();
+			if (m_mode == Mode::CommentBox && m_model->findCommentBox(m_commentId) != nullptr)
+			{
+				rebuildUi();
+				return;
+			}
+			if (!m_model->activeGraph().isEventGraph)
+				inspectFunction(m_model->activeGraphId());
+			else
+				inspectClassSettings();
 		});
 	}
 
@@ -381,6 +389,7 @@ QWidget *DetailsPanel::createValueEditor(
 	{
 		auto *sb = new QSpinBox();
 		sb->setRange(-10000000, 10000000);
+		sb->setKeyboardTracking(false);
 		sb->setMinimumWidth(0);
 		sb->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 		sb->setValue(initialValue.toInt(0));
@@ -400,6 +409,7 @@ QWidget *DetailsPanel::createValueEditor(
 		dsb->setRange(-1e7, 1e7);
 		dsb->setDecimals(4);
 		dsb->setSingleStep(0.1);
+		dsb->setKeyboardTracking(false);
 		dsb->setMinimumWidth(0);
 		dsb->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 		dsb->setValue(initialValue.toDouble(0.0));
@@ -469,6 +479,7 @@ QWidget *DetailsPanel::createValueEditor(
 			dsb->setRange(-1e6, 1e6);
 			dsb->setDecimals(typeId.contains(QStringLiteral("ivec")) ? 0 : 2);
 			dsb->setSingleStep(0.1);
+			dsb->setKeyboardTracking(false);
 			dsb->setButtonSymbols(QAbstractSpinBox::NoButtons);
 			dsb->setMinimumWidth(34);
 			dsb->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
@@ -1090,6 +1101,7 @@ void DetailsPanel::rebuildUi()
 		wSpin->setRange(160.0, 4000.0);
 		wSpin->setDecimals(0);
 		wSpin->setSingleStep(20.0);
+		wSpin->setKeyboardTracking(false);
 		wSpin->setButtonSymbols(QAbstractSpinBox::NoButtons);
 		wSpin->setMinimumWidth(44);
 		wSpin->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
@@ -1101,6 +1113,7 @@ void DetailsPanel::rebuildUi()
 		hSpin->setRange(100.0, 4000.0);
 		hSpin->setDecimals(0);
 		hSpin->setSingleStep(20.0);
+		hSpin->setKeyboardTracking(false);
 		hSpin->setButtonSymbols(QAbstractSpinBox::NoButtons);
 		hSpin->setMinimumWidth(44);
 		hSpin->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);

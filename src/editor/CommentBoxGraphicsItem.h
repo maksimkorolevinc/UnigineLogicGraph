@@ -22,6 +22,7 @@ class CommentBoxGraphicsItem final : public QGraphicsObject
 
 public:
 	CommentBoxGraphicsItem(BlueprintGraphModel &model, quint64 commentId, QGraphicsItem *parent = nullptr);
+	~CommentBoxGraphicsItem() override;
 
 	quint64 commentId() const { return m_commentId; }
 	void syncFromModel();
@@ -61,6 +62,7 @@ private:
 	QPointF m_initialPos;
 	QSizeF m_initialSize;
 	std::vector<std::pair<QtNodes::NodeId, QPointF>> m_draggedNodes;
+	bool m_undoTxOpen = false;
 };
 
 } // namespace LogicGraph::Editor

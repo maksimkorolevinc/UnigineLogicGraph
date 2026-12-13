@@ -1,4 +1,5 @@
 #include "codegen/CSharpComponentBackend.h"
+#include "core/BlueprintClipboard.h"
 #include "core/BlueprintGraph.h"
 #include "core/CoreNodes.h"
 #include "core/NodeCatalog.h"
@@ -877,6 +878,110 @@ QString testPhase3BFlowTimersAndEvents()
 	return res.generatedCode;
 }
 
+void testPhase3CClipboardAndSnapshots()
+{
+	TypeRegistry types = TypeRegistry::createDefault();
+	NodeCatalog catalog;
+	registerCoreNodes(catalog);
+
+	BlueprintDocument doc;
+	doc.className = QStringLiteral("ClipboardTestComponent");
+	doc.variables = {
+		{QStringLiteral("v_hp"), QStringLiteral("health"), QStringLiteral("core.float"), 100.0, true, QString(), QString()}
+	};
+
+	FunctionGraph fn;
+	fn.id = QStringLiteral("func_sub");
+	fn.name = QStringLiteral("SubRoutine");
+	fn.isEventGraph = false;
+	const quint64 fnEntry = fn.addNode(QStringLiteral("core.func.entry"), QPointF(-300.0, 0.0));
+	const quint64 fnSeq = fn.addNode(QStringLiteral("core.flow.sequence"), QPointF(-100.0, 0.0), {{QStringLiteral("pinCount"), 3}});
+	const quint64 fnLog = fn.addNode(QStringLiteral("unigine.debug.log_message"), QPointF(160.0, 0.0));
+	if (auto *logNode = fn.findNode(fnLog))
+		logNode->pinDefaultValues.insert(QStringLiteral("message"), QStringLiteral("CopiedSeqLog"));
+	const quint64 fnUnselected = fn.addNode(QStringLiteral("unigine.debug.log_message"), QPointF(420.0, 0.0));
+	const quint64 fnRet = fn.addNode(QStringLiteral("core.func.return"), QPointF(420.0, 140.0));
+
+	fn.addWire(fnEntry, QStringLiteral("exec"), fnSeq, QStringLiteral("exec"));
+	fn.addWire(fnSeq, QStringLiteral("then_2"), fnLog, QStringLiteral("exec"));
+	fn.addWire(fnLog, QStringLiteral("exec"), fnUnselected, QStringLiteral("exec"));
+	fn.comments.push_back(CommentBox{
+		fn.allocateId(),
+		QStringLiteral("Cluster Comment"),
+		QPointF(-130.0, -50.0),
+		QSizeF(360.0, 180.0),
+		QStringLiteral("#47809D")
+	});
+	const quint64 copiedCommentId = fn.comments.back().id;
+
+	// 1. Serialize selection: must skip core.func.entry, include internal wire by string pinId & comment, exclude wires to unselected nodes
+	const auto payloadOpt = serializeClipboardSelection(fn, {fnEntry, fnSeq, fnLog}, {copiedCommentId});
+	LG_CHECK(payloadOpt.has_value());
+	LG_CHECK(payloadOpt->nodes.size() == 2);
+	LG_CHECK(payloadOpt->wires.size() == 1);
+	LG_CHECK(payloadOpt->wires[0].fromPinId == QStringLiteral("then_2"));
+	LG_CHECK(payloadOpt->wires[0].toPinId == QStringLiteral("exec"));
+	LG_CHECK(payloadOpt->comments.size() == 1);
+
+	// 2. Round-trip bytes & reject foreign content
+	const QByteArray bytes = clipboardPayloadToBytes(*payloadOpt);
+	const auto parsedOpt = parseClipboardJson(bytes);
+	LG_CHECK(parsedOpt.has_value());
+	LG_CHECK(parsedOpt->nodes.size() == 2);
+	LG_CHECK(parsedOpt->wires.size() == 1);
+	LG_CHECK(parsedOpt->comments.size() == 1);
+	LG_CHECK(!parseClipboardJson(QByteArrayLiteral("hello world")).has_value());
+	LG_CHECK(!parseClipboardJson(QByteArrayLiteral("{\"foo\":1}")).has_value());
+
+	// 3. Paste into same graph with offset: fresh IDs, preserved properties/pinDefaults, remapped internal wire
+	const QPointF delta(120.0, 80.0);
+	const PasteResult pastedFn = pasteClipboardPayload(doc, fn, *parsedOpt, types, catalog, delta);
+	LG_CHECK(pastedFn.createdNodeIds.size() == 2);
+	LG_CHECK(pastedFn.createdWires.size() == 1);
+	LG_CHECK(pastedFn.createdCommentIds.size() == 1);
+	LG_CHECK(pastedFn.createdNodeIds[0] != fnSeq && pastedFn.createdNodeIds[1] != fnLog);
+	const NodeInstance *newSeq = fn.findNode(pastedFn.createdNodeIds[0]);
+	const NodeInstance *newLog = fn.findNode(pastedFn.createdNodeIds[1]);
+	LG_CHECK(newSeq != nullptr && newLog != nullptr);
+	LG_CHECK(newSeq->properties.value(QStringLiteral("pinCount")).toInt() == 3);
+	LG_CHECK(newSeq->position == QPointF(20.0, 80.0));
+	LG_CHECK(newLog->pinDefaultValues.value(QStringLiteral("message")).toString() == QStringLiteral("CopiedSeqLog"));
+	LG_CHECK(pastedFn.createdWires[0].fromNodeId == pastedFn.createdNodeIds[0]);
+	LG_CHECK(pastedFn.createdWires[0].fromPinId == QStringLiteral("then_2"));
+	LG_CHECK(pastedFn.createdWires[0].toNodeId == pastedFn.createdNodeIds[1]);
+	LG_CHECK(fn.comments.size() == 2);
+	LG_CHECK(fn.comments.back().id == pastedFn.createdCommentIds[0]);
+	LG_CHECK(fn.comments.back().position == QPointF(-10.0, 30.0));
+
+	// 4. Cross-graph & cross-document safety: Return node skipped in EventGraph; unknown descriptor skipped; missing var safe
+	const quint64 fnGetVar = fn.addNode(QStringLiteral("core.var.get"), QPointF(0.0, 200.0), {{QStringLiteral("variableId"), QStringLiteral("v_hp")}});
+	const auto crossPayload = serializeClipboardSelection(fn, {fnRet, fnGetVar}, {});
+	LG_CHECK(crossPayload.has_value());
+	ClipboardPayload withUnknown = *crossPayload;
+	NodeInstance unknownNode;
+	unknownNode.id = 9999;
+	unknownNode.descriptorId = QStringLiteral("missing.unknown.node");
+	withUnknown.nodes.push_back(unknownNode);
+
+	BlueprintDocument otherDoc;
+	otherDoc.className = QStringLiteral("OtherDoc");
+	const PasteResult pastedEvent = pasteClipboardPayload(otherDoc, otherDoc.eventGraph(), withUnknown, types, catalog, QPointF());
+	LG_CHECK(pastedEvent.skippedNodeCount == 2);
+	LG_CHECK(pastedEvent.createdNodeIds.size() == 1);
+
+	// 5. BlueprintDocument::operator== snapshot invariant (even when m_nextId differs)
+	BlueprintDocument snapshotA = doc;
+	LG_CHECK(snapshotA == doc);
+	const quint64 extraNode = doc.eventGraph().addNode(QStringLiteral("core.event.init"), QPointF());
+	LG_CHECK(snapshotA != doc);
+	doc.eventGraph().removeNode(extraNode);
+	LG_CHECK(snapshotA == doc);
+	doc.variables[0].name = QStringLiteral("maxHealth");
+	LG_CHECK(snapshotA != doc);
+	doc = snapshotA;
+	LG_CHECK(snapshotA == doc);
+}
+
 } // namespace
 
 int main(int argc, char *argv[])
@@ -942,8 +1047,9 @@ int main(int argc, char *argv[])
 		const QString phase3bCs = testPhase3BFlowTimersAndEvents();
 		if (!emitPhase3bPath.isEmpty() && !writeTextFile(emitPhase3bPath, phase3bCs))
 			return 2;
+		testPhase3CClipboardAndSnapshots();
 
-		int passed = 9;
+		int passed = 10;
 		if (!catalogPath.isEmpty())
 		{
 			const QString apiCs = testApiCatalogLoadAndCompile(catalogPath);

@@ -1,10 +1,12 @@
 #include "LogicGraphView.h"
 #include "NodePaletteWidget.h"
+#include "editor/CommentBoxGraphicsItem.h"
 
 #include <QtNodes/AbstractGraphModel>
 #include <QtNodes/BasicGraphicsScene>
 #include <QtNodes/internal/ConnectionGraphicsObject.hpp>
 #include <QtNodes/internal/ConnectionState.hpp>
+#include <QtNodes/internal/NodeGraphicsObject.hpp>
 #include <QtNodes/internal/locateNode.hpp>
 
 #include <UnigineEngine.h>
@@ -15,6 +17,8 @@
 #include <editor/UnigineSelection.h>
 #include <editor/UnigineSelector.h>
 
+#include <QAction>
+#include <QContextMenuEvent>
 #include <QDataStream>
 #include <QDir>
 #include <QDirIterator>
@@ -23,6 +27,9 @@
 #include <QDropEvent>
 #include <QFile>
 #include <QFileInfo>
+#include <QGraphicsProxyWidget>
+#include <QKeyEvent>
+#include <QMenu>
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QRegularExpression>
@@ -275,6 +282,19 @@ LogicGraphView::LogicGraphView(QtNodes::BasicGraphicsScene *scene, QWidget *pare
 	setAcceptDrops(true);
 	if (viewport())
 		viewport()->setAcceptDrops(true);
+
+	// Disable QtNodes' built-in Cut/Copy/Paste/Duplicate/Delete/Undo/Redo QActions so
+	// LogicGraphWindow owns unified document-level undo & clipboard handling.
+	const auto builtinActions = actions();
+	for (QAction *act : builtinActions)
+	{
+		if (act && act != clearSelectionAction())
+		{
+			removeAction(act);
+			act->setEnabled(false);
+			act->setShortcut(QKeySequence());
+		}
+	}
 }
 
 QString LogicGraphView::resolveUnigineOrLocalPath(const QString &candidate)
@@ -692,6 +712,33 @@ void LogicGraphView::dropEvent(QDropEvent *event)
 	QtNodes::GraphicsView::dropEvent(event);
 }
 
+void LogicGraphView::keyPressEvent(QKeyEvent *event)
+{
+	if (auto *focusItem = scene() ? scene()->focusItem() : nullptr)
+	{
+		if (qgraphicsitem_cast<QGraphicsProxyWidget *>(focusItem))
+		{
+			QtNodes::GraphicsView::keyPressEvent(event);
+			return;
+		}
+	}
+
+	if (event && (event->key() == Qt::Key_Delete || event->key() == Qt::Key_Backspace))
+	{
+		Q_EMIT deleteSelectionRequested();
+		event->accept();
+		return;
+	}
+
+	QtNodes::GraphicsView::keyPressEvent(event);
+}
+
+void LogicGraphView::mousePressEvent(QMouseEvent *event)
+{
+	Q_EMIT dragGestureBoundary();
+	QtNodes::GraphicsView::mousePressEvent(event);
+}
+
 void LogicGraphView::mouseReleaseEvent(QMouseEvent *event)
 {
 	QtNodes::NodeId draftNodeId = QtNodes::InvalidNodeId;
@@ -755,6 +802,8 @@ void LogicGraphView::mouseReleaseEvent(QMouseEvent *event)
 			});
 		}
 	}
+
+	Q_EMIT dragGestureBoundary();
 }
 
 void LogicGraphView::mouseDoubleClickEvent(QMouseEvent *event)
@@ -783,6 +832,52 @@ void LogicGraphView::mouseDoubleClickEvent(QMouseEvent *event)
 		}
 	}
 	QtNodes::GraphicsView::mouseDoubleClickEvent(event);
+}
+
+void LogicGraphView::contextMenuEvent(QContextMenuEvent *event)
+{
+	if (!event)
+		return;
+
+	const QPointF scenePos = mapToScene(event->pos());
+	QGraphicsItem *hitItem = nullptr;
+	for (QGraphicsItem *item : items(event->pos()))
+	{
+		if (qgraphicsitem_cast<QtNodes::NodeGraphicsObject *>(item) ||
+			qgraphicsitem_cast<Editor::CommentBoxGraphicsItem *>(item))
+		{
+			hitItem = item;
+			break;
+		}
+		if (auto *cgo = qgraphicsitem_cast<QtNodes::ConnectionGraphicsObject *>(item))
+		{
+			if (cgo->connectionState().requiredPort() == QtNodes::PortType::None)
+			{
+				hitItem = item;
+				break;
+			}
+		}
+	}
+
+	if (hitItem)
+	{
+		if (!hitItem->isSelected())
+		{
+			if (!(event->modifiers() & Qt::ControlModifier) && scene())
+				scene()->clearSelection();
+			hitItem->setSelected(true);
+		}
+		Q_EMIT selectionContextMenuRequested(scenePos, event->globalPos());
+		event->accept();
+		return;
+	}
+
+	if (auto *sc = nodeScene())
+	{
+		if (QMenu *menu = sc->createSceneMenu(scenePos))
+			menu->exec(event->globalPos());
+		event->accept();
+	}
 }
 
 } // namespace LogicGraph

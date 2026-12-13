@@ -7,12 +7,15 @@
 #include <QtNodes/NodeStyle>
 #include <QtNodes/StyleCollection>
 
+#include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
+#include <QHashFunctions>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLocale>
+#include <QUndoCommand>
 #include <QUuid>
 
 #include <algorithm>
@@ -78,12 +81,194 @@ QString formatCompactValuePreview(const QString &typeId, const QJsonValue &val, 
 
 } // namespace
 
+class DocumentSnapshotCommand final : public QUndoCommand
+{
+public:
+	DocumentSnapshotCommand(
+		BlueprintGraphModel *model,
+		const QString &label,
+		BlueprintGraphModel::UndoSnapshot before,
+		BlueprintGraphModel::UndoSnapshot after,
+		int mergeKey,
+		bool requireTimeWindow)
+		: QUndoCommand(label)
+		, m_model(model)
+		, m_before(std::move(before))
+		, m_after(std::move(after))
+		, m_mergeKey(mergeKey)
+		, m_requireTimeWindow(requireTimeWindow)
+		, m_timestampMs(QDateTime::currentMSecsSinceEpoch())
+	{
+	}
+
+	void undo() override
+	{
+		m_firstRedo = false;
+		if (m_model)
+			m_model->restoreUndoSnapshot(m_before);
+	}
+
+	void redo() override
+	{
+		if (m_firstRedo)
+		{
+			m_firstRedo = false;
+			return;
+		}
+		if (m_model)
+			m_model->restoreUndoSnapshot(m_after);
+	}
+
+	int id() const override { return m_mergeKey; }
+
+	bool mergeWith(const QUndoCommand *other) override
+	{
+		if (m_mergeKey < 0 || !other || other->id() != m_mergeKey)
+			return false;
+		const auto *o = static_cast<const DocumentSnapshotCommand *>(other);
+		if (o->m_model != m_model)
+			return false;
+		if (m_requireTimeWindow && (o->m_timestampMs - m_timestampMs) > 600)
+			return false;
+		m_after = o->m_after;
+		m_timestampMs = o->m_timestampMs;
+		return true;
+	}
+
+private:
+	BlueprintGraphModel *m_model = nullptr;
+	BlueprintGraphModel::UndoSnapshot m_before;
+	BlueprintGraphModel::UndoSnapshot m_after;
+	int m_mergeKey = -1;
+	bool m_requireTimeWindow = false;
+	qint64 m_timestampMs = 0;
+	bool m_firstRedo = true;
+};
+
 BlueprintGraphModel::BlueprintGraphModel(QObject *parent)
 	: m_types(Core::TypeRegistry::createDefault())
 {
 	setParent(parent);
+	m_undoStack.setUndoLimit(100);
 	Core::registerCoreNodes(m_catalog);
 	syncStylesFromRegistry();
+}
+
+int BlueprintGraphModel::computeMergeKey(UndoMergeMode mode, const QString &targetKey) const
+{
+	if (mode == UndoMergeMode::None)
+		return -1;
+	const size_t h = qHashMulti(
+		0,
+		static_cast<int>(mode),
+		m_mergeEpoch,
+		m_activeGraphId,
+		targetKey);
+	return static_cast<int>((h & 0x7FFFFFFFu) | 1u);
+}
+
+void BlueprintGraphModel::beginUndoTransaction(
+	const QString &label,
+	UndoMergeMode mergeMode,
+	const QString &mergeTargetKey)
+{
+	if (m_restoringSnapshot)
+		return;
+
+	if (m_txDepth == 0)
+	{
+		m_txBefore = UndoSnapshot{m_doc, m_activeGraphId};
+		m_txLabel = label;
+		m_txMergeMode = mergeMode;
+		m_txMergeTargetKey = mergeTargetKey;
+		m_txActive = true;
+	}
+	++m_txDepth;
+}
+
+void BlueprintGraphModel::endUndoTransaction()
+{
+	if (m_restoringSnapshot || m_txDepth <= 0)
+		return;
+
+	--m_txDepth;
+	if (m_txDepth > 0 || !m_txActive)
+		return;
+
+	m_txActive = false;
+	UndoSnapshot after{m_doc, m_activeGraphId};
+	if (m_txBefore.doc == after.doc && m_txBefore.activeGraphId == after.activeGraphId)
+		return;
+
+	const int mergeKey = computeMergeKey(m_txMergeMode, m_txMergeTargetKey);
+	const bool requireTimeWindow = (m_txMergeMode == UndoMergeMode::InspectorEdit);
+	m_undoStack.push(new DocumentSnapshotCommand(
+		this,
+		m_txLabel,
+		std::move(m_txBefore),
+		std::move(after),
+		mergeKey,
+		requireTimeWindow));
+}
+
+void BlueprintGraphModel::cancelUndoTransaction()
+{
+	if (m_restoringSnapshot || m_txDepth <= 0)
+		return;
+
+	--m_txDepth;
+	if (m_txDepth <= 0)
+	{
+		m_txDepth = 0;
+		m_txActive = false;
+	}
+}
+
+void BlueprintGraphModel::breakUndoMerge()
+{
+	++m_mergeEpoch;
+	if (m_mergeEpoch == 0)
+		m_mergeEpoch = 1;
+}
+
+void BlueprintGraphModel::clearUndoHistory()
+{
+	m_txDepth = 0;
+	m_txActive = false;
+	m_undoStack.clear();
+	breakUndoMerge();
+}
+
+void BlueprintGraphModel::setUndoClean()
+{
+	m_undoStack.setClean();
+	breakUndoMerge();
+}
+
+void BlueprintGraphModel::restoreUndoSnapshot(const UndoSnapshot &snapshot)
+{
+	struct RestoreGuard
+	{
+		bool &flag;
+		explicit RestoreGuard(bool &f) : flag(f) { flag = true; }
+		~RestoreGuard() { flag = false; }
+	} guard(m_restoringSnapshot);
+
+	m_nodeSizes.clear();
+	m_validationStates.clear();
+	m_doc = snapshot.doc;
+	m_activeGraphId = m_doc.findGraph(snapshot.activeGraphId)
+		? snapshot.activeGraphId
+		: m_doc.eventGraph().id;
+
+	Q_EMIT modelReset();
+	reapplyActiveGraphDiagnostics();
+	Q_EMIT variablesChanged();
+	Q_EMIT eventDispatchersChanged();
+	Q_EMIT graphsChanged();
+	Q_EMIT commentsChanged();
+	Q_EMIT activeGraphChanged(m_activeGraphId);
+	Q_EMIT documentMetaChanged();
 }
 
 QtNodes::NodeId BlueprintGraphModel::newNodeId()
@@ -279,6 +464,7 @@ QtNodes::NodeId BlueprintGraphModel::addNode(QString const nodeType)
 	if (!desc)
 		return QtNodes::InvalidNodeId;
 
+	ScopedUndoTransaction tx(this, QStringLiteral("Add Node"));
 	const quint64 id = activeGraph().addNode(nodeType, QPointF(), desc->defaultProperties);
 	const QtNodes::NodeId qid = toQtNodeId(id);
 	Q_EMIT nodeCreated(qid);
@@ -294,6 +480,7 @@ QtNodes::NodeId BlueprintGraphModel::addNodeWithProperties(
 	if (!desc)
 		return QtNodes::InvalidNodeId;
 
+	ScopedUndoTransaction tx(this, QStringLiteral("Add Node"));
 	QJsonObject merged = desc->defaultProperties;
 	for (auto it = properties.constBegin(); it != properties.constEnd(); ++it)
 		merged[it.key()] = it.value();
@@ -393,6 +580,7 @@ void BlueprintGraphModel::addConnection(QtNodes::ConnectionId const connectionId
 	if (!outPin || !inPin)
 		return;
 
+	ScopedUndoTransaction tx(this, QStringLiteral("Connect"));
 	activeGraph().addWire(
 		toCoreId(connectionId.outNodeId),
 		outPin->id,
@@ -477,6 +665,7 @@ QtNodes::NodeId BlueprintGraphModel::insertRerouteOnConnection(
 	if (!outPin || !inPin)
 		return QtNodes::InvalidNodeId;
 
+	ScopedUndoTransaction tx(this, QStringLiteral("Insert Reroute"));
 	const bool isExec = (outPin->kind == Core::PinKind::Exec);
 	QJsonObject props;
 	if (!isExec)
@@ -665,9 +854,15 @@ bool BlueprintGraphModel::setNodeData(QtNodes::NodeId nodeId, QtNodes::NodeRole 
 	switch (role)
 	{
 	case QtNodes::NodeRole::Position:
-		node->position = value.toPointF();
+	{
+		const QPointF newPos = value.toPointF();
+		if (node->position == newPos)
+			return true;
+		ScopedUndoTransaction tx(this, QStringLiteral("Move Nodes"), UndoMergeMode::NodeMove);
+		node->position = newPos;
 		Q_EMIT nodePositionUpdated(nodeId);
 		return true;
+	}
 	case QtNodes::NodeRole::Size:
 		m_nodeSizes[nodeId] = value.toSize();
 		return true;
@@ -774,6 +969,7 @@ bool BlueprintGraphModel::deleteConnection(QtNodes::ConnectionId const connectio
 	if (it == wires.end())
 		return false;
 
+	ScopedUndoTransaction tx(this, QStringLiteral("Disconnect"));
 	wires.erase(it);
 	Q_EMIT connectionDeleted(connectionId);
 
@@ -793,12 +989,11 @@ bool BlueprintGraphModel::deleteConnection(QtNodes::ConnectionId const connectio
 
 bool BlueprintGraphModel::deleteNode(QtNodes::NodeId const nodeId)
 {
-	if (const Core::NodeInstance *node = activeGraph().findNode(toCoreId(nodeId)))
-	{
-		if (node->descriptorId == QStringLiteral("core.func.entry"))
-			return false;
-	}
+	const Core::NodeInstance *node = activeGraph().findNode(toCoreId(nodeId));
+	if (!node || node->descriptorId == QStringLiteral("core.func.entry"))
+		return false;
 
+	ScopedUndoTransaction tx(this, QStringLiteral("Delete Node"));
 	const auto conns = allConnectionIds(nodeId);
 	for (const auto &cid : conns)
 		deleteConnection(cid);
@@ -856,6 +1051,7 @@ void BlueprintGraphModel::loadNode(QJsonObject const &nodeJson)
 	for (auto it = defs.constBegin(); it != defs.constEnd(); ++it)
 		node.pinDefaultValues.insert(it.key(), it.value());
 
+	ScopedUndoTransaction tx(this, QStringLiteral("Add Node"));
 	const quint64 restoredId = activeGraph().restoreNode(std::move(node));
 	const QtNodes::NodeId qid = toQtNodeId(restoredId);
 	Q_EMIT nodeCreated(qid);
@@ -867,6 +1063,8 @@ void BlueprintGraphModel::setNodeProperty(QtNodes::NodeId nodeId, const QString 
 	Core::NodeInstance *node = activeGraph().findNode(toCoreId(nodeId));
 	if (!node)
 		return;
+
+	ScopedUndoTransaction tx(this, QStringLiteral("Edit Node Property"));
 
 	struct PinSig
 	{
@@ -936,6 +1134,7 @@ void BlueprintGraphModel::removeSwitchCaseAt(QtNodes::NodeId nodeId, int caseInd
 	if (caseIndex < 0 || caseIndex >= cases.size())
 		return;
 
+	ScopedUndoTransaction tx(this, QStringLiteral("Remove Switch Case"));
 	cases.removeAt(caseIndex);
 	node->properties[QStringLiteral("cases")] = cases;
 
@@ -971,6 +1170,11 @@ void BlueprintGraphModel::setPinDefaultValue(QtNodes::NodeId nodeId, const QStri
 	if (!node)
 		return;
 
+	ScopedUndoTransaction tx(
+		this,
+		QStringLiteral("Edit Pin Default"),
+		UndoMergeMode::InspectorEdit,
+		QStringLiteral("pin:%1:%2").arg(nodeId).arg(pinId));
 	if (val.isUndefined() || val.isNull())
 		node->pinDefaultValues.remove(pinId);
 	else
@@ -994,6 +1198,7 @@ QString BlueprintGraphModel::addVariable(Core::VariableDecl decl)
 	while (m_doc.findVariable(decl.name) != nullptr)
 		decl.name = QStringLiteral("%1_%2").arg(baseName).arg(suffix++);
 
+	ScopedUndoTransaction tx(this, QStringLiteral("Add Variable"));
 	m_doc.variables.push_back(decl);
 	Q_EMIT variablesChanged();
 	return decl.id;
@@ -1006,6 +1211,11 @@ bool BlueprintGraphModel::updateVariable(const QString &varId, const Core::Varia
 		if (v.id == varId)
 		{
 			const bool typeChanged = (v.typeId != updated.typeId);
+			ScopedUndoTransaction tx(
+				this,
+				QStringLiteral("Edit Variable"),
+				typeChanged ? UndoMergeMode::None : UndoMergeMode::InspectorEdit,
+				typeChanged ? QString() : QStringLiteral("var:%1").arg(varId));
 			v = updated;
 			v.id = varId;
 
@@ -1063,6 +1273,7 @@ bool BlueprintGraphModel::removeVariable(const QString &varId)
 	if (it == m_doc.variables.end())
 		return false;
 
+	ScopedUndoTransaction tx(this, QStringLiteral("Delete Variable"));
 	m_doc.variables.erase(it);
 	for (const Core::NodeInstance &n : activeGraph().nodes)
 	{
@@ -1090,6 +1301,7 @@ QString BlueprintGraphModel::addEventDispatcher(Core::EventDispatcherDecl decl)
 	while (m_doc.findEventDispatcher(decl.name) != nullptr)
 		decl.name = QStringLiteral("%1_%2").arg(baseName).arg(suffix++);
 
+	ScopedUndoTransaction tx(this, QStringLiteral("Add Event Dispatcher"));
 	m_doc.eventDispatchers.push_back(decl);
 	Q_EMIT eventDispatchersChanged();
 	return decl.id;
@@ -1101,6 +1313,8 @@ bool BlueprintGraphModel::updateEventDispatcher(const QString &dispatcherId, con
 	{
 		if (d.id != dispatcherId)
 			continue;
+
+		ScopedUndoTransaction tx(this, QStringLiteral("Edit Event Dispatcher"));
 
 		auto paramsDiffer = [](const std::vector<Core::FunctionParam> &a, const std::vector<Core::FunctionParam> &b) {
 			if (a.size() != b.size())
@@ -1160,6 +1374,7 @@ bool BlueprintGraphModel::removeEventDispatcher(const QString &dispatcherId)
 	if (it == m_doc.eventDispatchers.end())
 		return false;
 
+	ScopedUndoTransaction tx(this, QStringLiteral("Delete Event Dispatcher"));
 	m_doc.eventDispatchers.erase(it);
 	for (Core::FunctionGraph &g : m_doc.graphs)
 	{
@@ -1237,6 +1452,7 @@ QString BlueprintGraphModel::addFunctionGraph(const QString &baseName)
 	fg.addNode(QStringLiteral("core.func.return"), QPointF(240.0, 0.0));
 
 	const QString newId = fg.id;
+	ScopedUndoTransaction tx(this, QStringLiteral("Add Function"));
 	m_doc.graphs.push_back(std::move(fg));
 	Q_EMIT graphsChanged();
 	return newId;
@@ -1247,6 +1463,8 @@ bool BlueprintGraphModel::updateFunctionGraph(const QString &graphId, const Core
 	Core::FunctionGraph *target = m_doc.findGraph(graphId);
 	if (!target || target->isEventGraph)
 		return false;
+
+	ScopedUndoTransaction tx(this, QStringLiteral("Edit Function"));
 
 	auto paramsDiffer = [](const std::vector<Core::FunctionParam> &a, const std::vector<Core::FunctionParam> &b) {
 		if (a.size() != b.size())
@@ -1339,6 +1557,7 @@ bool BlueprintGraphModel::removeFunctionGraph(const QString &graphId)
 	if (it == m_doc.graphs.end())
 		return false;
 
+	ScopedUndoTransaction tx(this, QStringLiteral("Delete Function"));
 	m_doc.graphs.erase(it);
 
 	if (m_activeGraphId == graphId)
@@ -1372,6 +1591,7 @@ quint64 BlueprintGraphModel::addCommentBox(
 	const QSizeF &size,
 	const QString &colorHex)
 {
+	ScopedUndoTransaction tx(this, QStringLiteral("Add Comment"));
 	Core::FunctionGraph &g = activeGraph();
 	Core::CommentBox box;
 	box.id = g.allocateId();
@@ -1395,6 +1615,11 @@ bool BlueprintGraphModel::updateCommentBox(
 	{
 		if (c.id == commentId)
 		{
+			ScopedUndoTransaction tx(
+				this,
+				QStringLiteral("Edit Comment"),
+				UndoMergeMode::InspectorEdit,
+				QStringLiteral("comment:%1").arg(commentId));
 			c.title = title.trimmed().isEmpty() ? c.title : title.trimmed();
 			c.position = pos;
 			c.size = QSizeF(std::max(160.0, size.width()), std::max(100.0, size.height()));
@@ -1415,6 +1640,7 @@ bool BlueprintGraphModel::removeCommentBox(quint64 commentId)
 	});
 	if (it == comments.end())
 		return false;
+	ScopedUndoTransaction tx(this, QStringLiteral("Delete Comment"));
 	comments.erase(it);
 	Q_EMIT commentsChanged();
 	return true;
@@ -1436,6 +1662,7 @@ void BlueprintGraphModel::setClassSettings(
 	const QString &baseClass,
 	const QString &outputDirectory)
 {
+	ScopedUndoTransaction tx(this, QStringLiteral("Edit Class Settings"));
 	if (!className.trimmed().isEmpty())
 		m_doc.className = className.trimmed();
 	m_doc.namespaceName = namespaceName.trimmed();
@@ -1502,6 +1729,11 @@ void BlueprintGraphModel::clearCompileDiagnostics()
 
 void BlueprintGraphModel::loadDocument(Core::BlueprintDocument doc)
 {
+	m_txDepth = 0;
+	m_txActive = false;
+	m_undoStack.clear();
+	breakUndoMerge();
+
 	m_nodeSizes.clear();
 	m_validationStates.clear();
 	m_lastDiagnostics.clear();
@@ -1513,6 +1745,47 @@ void BlueprintGraphModel::loadDocument(Core::BlueprintDocument doc)
 	Q_EMIT graphsChanged();
 	Q_EMIT activeGraphChanged(m_activeGraphId);
 	Q_EMIT documentMetaChanged();
+}
+
+Core::PasteResult BlueprintGraphModel::pasteClipboardPayload(
+	const Core::ClipboardPayload &payload,
+	const QPointF &delta,
+	const QString &undoLabel)
+{
+	ScopedUndoTransaction tx(this, undoLabel);
+	Core::FunctionGraph &g = activeGraph();
+	const Core::PasteResult res = Core::pasteClipboardPayload(
+		m_doc,
+		g,
+		payload,
+		m_types,
+		m_catalog,
+		delta);
+
+	for (quint64 nid : res.createdNodeIds)
+		Q_EMIT nodeCreated(toQtNodeId(nid));
+
+	for (const Core::Wire &w : res.createdWires)
+	{
+		const QtNodes::NodeId outQt = toQtNodeId(w.fromNodeId);
+		const QtNodes::NodeId inQt = toQtNodeId(w.toNodeId);
+		const int outIdx = findPortIndex(outQt, QtNodes::PortType::Out, w.fromPinId);
+		const int inIdx = findPortIndex(inQt, QtNodes::PortType::In, w.toPinId);
+		if (outIdx >= 0 && inIdx >= 0)
+		{
+			Q_EMIT connectionCreated(QtNodes::ConnectionId{
+				outQt,
+				static_cast<QtNodes::PortIndex>(outIdx),
+				inQt,
+				static_cast<QtNodes::PortIndex>(inIdx)});
+			Q_EMIT nodeUpdated(inQt);
+		}
+	}
+
+	if (!res.createdCommentIds.empty())
+		Q_EMIT commentsChanged();
+
+	return res;
 }
 
 void BlueprintGraphModel::clearDocument()

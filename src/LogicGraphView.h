@@ -8,9 +8,11 @@
 #include <QString>
 #include <QStringList>
 
+class QContextMenuEvent;
 class QDragEnterEvent;
 class QDragMoveEvent;
 class QDropEvent;
+class QKeyEvent;
 class QMimeData;
 class QMouseEvent;
 
@@ -43,13 +45,19 @@ Q_SIGNALS:
 		const QPointF &scenePos,
 		const QPoint &globalPos);
 	void connectionDoubleClicked(QtNodes::ConnectionId const &connectionId, const QPointF &scenePos);
+	void deleteSelectionRequested();
+	void selectionContextMenuRequested(const QPointF &scenePos, const QPoint &globalPos);
+	void dragGestureBoundary();
 
 protected:
 	void dragEnterEvent(QDragEnterEvent *event) override;
 	void dragMoveEvent(QDragMoveEvent *event) override;
 	void dropEvent(QDropEvent *event) override;
+	void keyPressEvent(QKeyEvent *event) override;
+	void mousePressEvent(QMouseEvent *event) override;
 	void mouseReleaseEvent(QMouseEvent *event) override;
 	void mouseDoubleClickEvent(QMouseEvent *event) override;
+	void contextMenuEvent(QContextMenuEvent *event) override;
 
 private:
 	static bool canAcceptMime(const QMimeData *mime);
