@@ -1,5 +1,5 @@
 param(
-	[string]$OutputDir = "Z:\Qt",
+	[string]$OutputDir = "C:\Qt",
 	[string]$QtVersion = "6.5.3",
 	[string]$Arch = "win64_msvc2019_64"
 )

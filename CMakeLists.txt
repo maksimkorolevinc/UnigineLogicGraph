@@ -167,6 +167,11 @@ target_link_libraries(CustomLogicGraph_editorplugin PRIVATE
 
 if(MSVC)
 	target_compile_options(CustomLogicGraph_editorplugin PRIVATE /W4 /utf-8 /EHsc)
+	if(MSVC_VERSION GREATER_EQUAL 1950)
+		set(_qt65_msvc_compat "${CMAKE_CURRENT_SOURCE_DIR}/cmake/Qt65MsvcCompat.h")
+		target_compile_options(QtNodes PRIVATE "/FI${_qt65_msvc_compat}")
+		target_compile_options(CustomLogicGraph_editorplugin PRIVATE "/FI${_qt65_msvc_compat}")
+	endif()
 	# Strip unreferenced imports (such as Qt6OpenGL which QtNodes includes as a header only)
 	target_link_options(CustomLogicGraph_editorplugin PRIVATE
 		$<$<CONFIG:Release>:/OPT:REF /OPT:ICF>
