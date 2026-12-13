@@ -126,6 +126,25 @@ public:
 		const QString &outputDirectory = QString());
 	void setPropertyGuid(const QString &guid);
 
+	bool canHaveBreakpoint(QtNodes::NodeId nodeId) const;
+	bool hasBreakpoint(QtNodes::NodeId nodeId) const;
+	void toggleBreakpoint(QtNodes::NodeId nodeId);
+	void clearAllBreakpoints();
+	QStringList allBreakpointKeys() const;
+
+	void recordExecutionTrace(
+		const QString &graphId,
+		quint64 fromNodeId,
+		const QString &fromPinId,
+		quint64 toNodeId,
+		const QString &toPinId);
+	void setPausedNode(const QString &graphId, quint64 nodeId);
+	void clearDebugTraceState();
+	double nodeTraceHeat(QtNodes::NodeId nodeId) const;
+	double connectionTraceHeat(QtNodes::ConnectionId const &cid) const;
+	bool isNodePaused(QtNodes::NodeId nodeId) const;
+	bool pruneExpiredTraceGlow();
+
 	void applyCompileDiagnostics(const std::vector<Codegen::CompileDiagnostic> &diagnostics);
 	void clearCompileDiagnostics();
 
@@ -176,6 +195,7 @@ Q_SIGNALS:
 	void commentBoxUpdated(quint64 commentId);
 	void documentMetaChanged();
 	void catalogReloaded();
+	void breakpointsChanged();
 	void aboutToRebuildNodePorts(QtNodes::NodeId nodeId);
 
 private:
@@ -204,6 +224,10 @@ private:
 	QHash<QtNodes::NodeId, QSize> m_nodeSizes;
 	QHash<QtNodes::NodeId, QtNodes::NodeValidationState> m_validationStates;
 	std::vector<Codegen::CompileDiagnostic> m_lastDiagnostics;
+	QHash<QString, qint64> m_nodeTraceTimes;
+	QHash<QString, qint64> m_wireTraceTimes;
+	QString m_pausedGraphId;
+	quint64 m_pausedNodeId = 0;
 
 	QUndoStack m_undoStack;
 	int m_txDepth = 0;

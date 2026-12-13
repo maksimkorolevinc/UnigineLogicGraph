@@ -31,7 +31,12 @@ public:
 	virtual void closeBlock(const QString &suffix = {}) = 0;
 
 	virtual void emitFromExecPin(quint64 nodeId, const QString &outExecPinId, quint64 stopAtNodeId = 0) = 0;
-	virtual void emitSubChain(quint64 startNodeId, const QString &startInPinId, quint64 stopAtNodeId = 0) = 0;
+	virtual void emitSubChain(
+		quint64 startNodeId,
+		const QString &startInPinId,
+		quint64 stopAtNodeId = 0,
+		quint64 fromNodeId = 0,
+		const QString &fromOutPinId = {}) = 0;
 	virtual std::pair<quint64, QString> nextExecTarget(quint64 nodeId, const QString &outExecPinId) const = 0;
 	virtual quint64 findMergeNode(quint64 nodeA, quint64 nodeB) const = 0;
 	virtual quint64 findMultiMergeNode(const std::vector<quint64> &branchStarts) const = 0;
@@ -95,6 +100,12 @@ public:
 		const Core::BlueprintDocument &doc,
 		const Core::TypeRegistry &types,
 		const Core::NodeCatalog &catalog) const override;
+
+	CompileResult compile(
+		const Core::BlueprintDocument &doc,
+		const Core::TypeRegistry &types,
+		const Core::NodeCatalog &catalog,
+		const CompileOptions &options) const;
 
 	const CSharpNodeEmitterRegistry &emitters() const { return m_emitters; }
 	CSharpNodeEmitterRegistry &emitters() { return m_emitters; }

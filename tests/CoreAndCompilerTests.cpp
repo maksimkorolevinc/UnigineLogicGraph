@@ -1424,6 +1424,110 @@ QString testPhase4BSearchAndCollapse()
 	return impCompileRes.generatedCode;
 }
 
+QString testPhase4CDebugInstrumentation()
+{
+	const TypeRegistry types = TypeRegistry::createDefault();
+	NodeCatalog catalog;
+	registerCoreNodes(catalog);
+	LogicGraph::Codegen::CSharpComponentBackend backend;
+
+	BlueprintDocument doc;
+	doc.className = QStringLiteral("Phase4CDebugComponent");
+	doc.variables = {
+		{QStringLiteral("v_speed"), QStringLiteral("speed"), QStringLiteral("core.float"), 4.25, true, QString(), QString()},
+		{QStringLiteral("v_count"), QStringLiteral("count"), QStringLiteral("core.int"), 3, true, QString(), QString()},
+		{QStringLiteral("v_label"), QStringLiteral("label"), QStringLiteral("core.string"), QStringLiteral("Tracer"), true, QString(), QString()},
+		{QStringLiteral("v_target"), QStringLiteral("targetNode"), QStringLiteral("unigine.node"), QJsonValue(), true, QString(), QString()},
+		{QStringLiteral("v_scores"), QStringLiteral("scores"), QStringLiteral("array<core.int>"), QJsonArray{10, 20}, true, QString(), QString()}
+	};
+
+	FunctionGraph fn;
+	fn.id = QStringLiteral("fn_bonus");
+	fn.name = QStringLiteral("ComputeBonus");
+	fn.isEventGraph = false;
+	fn.isPure = true;
+	fn.inputs = {
+		{QStringLiteral("p_in"), QStringLiteral("baseVal"), QStringLiteral("core.float"), 1.0}
+	};
+	fn.outputs = {
+		{QStringLiteral("p_out"), QStringLiteral("bonus"), QStringLiteral("core.float"), QJsonValue()}
+	};
+	const quint64 fnEntry = fn.addNode(QStringLiteral("core.func.entry"), QPointF(-240.0, 0.0));
+	const quint64 fnAdd = fn.addNode(QStringLiteral("core.math.add_float"), QPointF(0.0, 0.0));
+	if (NodeInstance *addN = fn.findNode(fnAdd))
+		addN->pinDefaultValues.insert(QStringLiteral("b"), 2.5);
+	const quint64 fnRet = fn.addNode(QStringLiteral("core.func.return"), QPointF(240.0, 0.0));
+	fn.addWire(fnEntry, QStringLiteral("p_in"), fnAdd, QStringLiteral("a"));
+	fn.addWire(fnAdd, QStringLiteral("result"), fnRet, QStringLiteral("p_out"));
+	doc.graphs.push_back(std::move(fn));
+
+	FunctionGraph &eg = doc.eventGraph();
+	const quint64 nInit = eg.addNode(QStringLiteral("core.event.init"), QPointF(-400.0, 0.0));
+	const quint64 nFor = eg.addNode(QStringLiteral("core.flow.for_loop"), QPointF(-140.0, 0.0));
+	if (NodeInstance *forN = eg.findNode(nFor))
+	{
+		forN->pinDefaultValues.insert(QStringLiteral("first"), 0);
+		forN->pinDefaultValues.insert(QStringLiteral("last"), 2);
+	}
+	const quint64 nBranch = eg.addNode(
+		QStringLiteral("core.flow.branch"),
+		QPointF(140.0, 0.0),
+		{{QStringLiteral("breakpoint"), true}});
+	const quint64 nGetSpd = eg.addNode(QStringLiteral("core.var.get"), QPointF(-140.0, 200.0), {{QStringLiteral("variableId"), QStringLiteral("v_speed")}});
+	const quint64 nCmp = eg.addNode(QStringLiteral("core.logic.compare_float"), QPointF(0.0, 120.0), {{QStringLiteral("op"), QStringLiteral(">")}});
+	if (NodeInstance *cmpN = eg.findNode(nCmp))
+		cmpN->pinDefaultValues.insert(QStringLiteral("b"), 1.0);
+	const quint64 nCallBonus = eg.addNode(QStringLiteral("core.func.call"), QPointF(140.0, 200.0), {{QStringLiteral("graphId"), QStringLiteral("fn_bonus")}});
+	const quint64 nLog = eg.addNode(QStringLiteral("unigine.debug.log_message"), QPointF(420.0, 0.0));
+	const quint64 nAfterLoop = eg.addNode(QStringLiteral("unigine.debug.log_message"), QPointF(420.0, 180.0));
+	if (NodeInstance *afterN = eg.findNode(nAfterLoop))
+		afterN->pinDefaultValues.insert(QStringLiteral("message"), QStringLiteral("LoopCompleted"));
+
+	eg.addWire(nInit, QStringLiteral("exec"), nFor, QStringLiteral("exec"));
+	eg.addWire(nFor, QStringLiteral("body"), nBranch, QStringLiteral("exec"));
+	eg.addWire(nFor, QStringLiteral("completed"), nAfterLoop, QStringLiteral("exec"));
+	eg.addWire(nGetSpd, QStringLiteral("value"), nCmp, QStringLiteral("a"));
+	eg.addWire(nCmp, QStringLiteral("result"), nBranch, QStringLiteral("condition"));
+	eg.addWire(nBranch, QStringLiteral("true"), nLog, QStringLiteral("exec"));
+	eg.addWire(nGetSpd, QStringLiteral("value"), nCallBonus, QStringLiteral("p_in"));
+	eg.addWire(nCallBonus, QStringLiteral("p_out"), nLog, QStringLiteral("message"));
+
+	// JSON round-trip must preserve breakpoint flag cleanly
+	const QJsonObject docJson = doc.toJson();
+	const auto parsed = BlueprintDocument::fromJson(docJson);
+	LG_CHECK(parsed.has_value());
+	const NodeInstance *parsedBranch = parsed->eventGraph().findNode(nBranch);
+	LG_CHECK(parsedBranch != nullptr && parsedBranch->properties.value(QStringLiteral("breakpoint")).toBool(false));
+
+	// Release compilation must have zero debug instrumentation overhead
+	const CompileResult releaseRes = backend.compile(doc, types, catalog);
+	LG_CHECK(releaseRes.ok);
+	LG_CHECK(!releaseRes.generatedCode.contains(QStringLiteral("_LgTrace")));
+	LG_CHECK(!releaseRes.generatedCode.contains(QStringLiteral("TcpClient")));
+	LG_CHECK(!releaseRes.generatedCode.contains(QStringLiteral("System.Net.Sockets")));
+
+	// Debug compilation must emit full tracing, pause/watch runtime, and Shutdown cleanup
+	CompileOptions dbgOpts;
+	dbgOpts.enableDebugInstrumentation = true;
+	dbgOpts.debugPort = 47891;
+	const CompileResult dbgRes = backend.compile(doc, types, catalog, dbgOpts);
+	LG_CHECK(dbgRes.ok);
+	LG_CHECK(dbgRes.generatedCode.contains(QStringLiteral("using System.Net.Sockets;")));
+	LG_CHECK(dbgRes.generatedCode.contains(QStringLiteral("private const int _LG_DBG_PORT = 47891;")));
+	LG_CHECK(dbgRes.generatedCode.contains(QStringLiteral("_LgTrace(\"event_graph\",")));
+	LG_CHECK(dbgRes.generatedCode.contains(QStringLiteral("_LgTrace(\"fn_bonus\",")));
+	LG_CHECK(dbgRes.generatedCode.contains(QStringLiteral("private string _LgDbgVarsJson()")));
+	LG_CHECK(dbgRes.generatedCode.contains(QStringLiteral("_LgDbgFmt(speed)")));
+	LG_CHECK(dbgRes.generatedCode.contains(QStringLiteral("_LgDbgFmt(count)")));
+	LG_CHECK(dbgRes.generatedCode.contains(QStringLiteral("_LgDbgFmt(label)")));
+	LG_CHECK(dbgRes.generatedCode.contains(QStringLiteral("_LgDbgFmt(targetNode)")));
+	LG_CHECK(dbgRes.generatedCode.contains(QStringLiteral("_LgDbgFmt(scores)")));
+	LG_CHECK(dbgRes.generatedCode.contains(QStringLiteral("_LgDbgClose();")));
+	LG_CHECK(dbgRes.generatedCode.contains(QStringLiteral("Engine.BACKGROUND_UPDATE.BACKGROUND_UPDATE_RENDER_NON_MINIMIZED")));
+
+	return dbgRes.generatedCode;
+}
+
 } // namespace
 
 int main(int argc, char *argv[])
@@ -1437,6 +1541,7 @@ int main(int argc, char *argv[])
 	QString emitPhase3bPath;
 	QString emitPhase4aPath;
 	QString emitPhase4bPath;
+	QString emitPhase4cPath;
 	for (int i = 1; i + 1 < argc; ++i)
 	{
 		const QString arg = QString::fromLocal8Bit(argv[i]);
@@ -1458,6 +1563,8 @@ int main(int argc, char *argv[])
 			emitPhase4aPath = QString::fromLocal8Bit(argv[i + 1]);
 		else if (arg == QStringLiteral("--emit-phase4b-cs"))
 			emitPhase4bPath = QString::fromLocal8Bit(argv[i + 1]);
+		else if (arg == QStringLiteral("--emit-phase4c-cs"))
+			emitPhase4cPath = QString::fromLocal8Bit(argv[i + 1]);
 	}
 
 	auto writeTextFile = [](const QString &path, const QString &text) -> bool {
@@ -1502,8 +1609,11 @@ int main(int argc, char *argv[])
 		const QString phase4bCs = testPhase4BSearchAndCollapse();
 		if (!emitPhase4bPath.isEmpty() && !writeTextFile(emitPhase4bPath, phase4bCs))
 			return 2;
+		const QString phase4cCs = testPhase4CDebugInstrumentation();
+		if (!emitPhase4cPath.isEmpty() && !writeTextFile(emitPhase4cPath, phase4cCs))
+			return 2;
 
-		int passed = 12;
+		int passed = 13;
 		if (!catalogPath.isEmpty())
 		{
 			const QString apiCs = testApiCatalogLoadAndCompile(catalogPath);

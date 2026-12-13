@@ -88,7 +88,7 @@ if(UNIGINE_EDITOR_LIB_DEBUG)
 endif()
 
 # Qt 6.5.3 (must match UNIGINE Editor's bundled Qt6*.dll version)
-find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets OpenGL)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets OpenGL Network)
 
 # Build QtNodes statically into the plugin DLL so no extra QtNodes.dll is needed next to Editor_x64.exe
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
@@ -145,6 +145,8 @@ set(PLUGIN_SOURCES
 	src/NodePaletteWidget.cpp
 	src/editor/BlueprintGraphModel.h
 	src/editor/BlueprintGraphModel.cpp
+	src/editor/BlueprintDebugServer.h
+	src/editor/BlueprintDebugServer.cpp
 	src/editor/BlueprintGraphicsScene.h
 	src/editor/BlueprintGraphicsScene.cpp
 	src/editor/BlueprintPainters.h
@@ -193,6 +195,7 @@ target_link_libraries(CustomLogicGraph_editorplugin PRIVATE
 	Qt6::Core
 	Qt6::Gui
 	Qt6::Widgets
+	Qt6::Network
 	QtNodes::QtNodes
 )
 

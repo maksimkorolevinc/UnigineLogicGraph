@@ -20,7 +20,9 @@
 #include <vector>
 
 class QAction;
+class QComboBox;
 class QProcess;
+class QShortcut;
 class QSplitter;
 class QTabBar;
 class QTimer;
@@ -31,12 +33,14 @@ namespace LogicGraph
 
 namespace Editor
 {
+class BlueprintDebugServer;
 class BlueprintGraphModel;
 class BlueprintGraphicsScene;
 class BlueprintSearchPanel;
 class CompileOutputPanel;
 class DetailsPanel;
 class MyBlueprintPanel;
+struct DebugInstanceInfo;
 }
 
 class LogicGraphView;
@@ -97,6 +101,10 @@ public Q_SLOTS:
 	void onFindEventDispatcherReferences(const QString &dispatcherId);
 	void onSearchMatchActivated(const QString &graphId, LogicGraph::Core::SearchTargetKind kind, quint64 targetId);
 	void onCollapseSelectionToFunction();
+	void onToggleBreakpointSelected();
+	void onClearAllBreakpoints();
+	void onDebugContinue();
+	void onDebugStep();
 
 protected:
 	bool eventFilter(QObject *watched, QEvent *event) override;
@@ -113,6 +121,19 @@ private:
 	void onAlignSelectedNodes(NodeAlignMode mode);
 	void onDistributeSelectedNodes(bool horizontal);
 	bool canCollapseCurrentSelection() const;
+	bool canToggleBreakpointOnSelection() const;
+	void syncBreakpointsToDebugServer();
+	void refreshDebugUiState();
+	void onDebugExecutionTraced(
+		const QString &className,
+		qint64 instanceId,
+		const QString &graphId,
+		quint64 fromNodeId,
+		const QString &fromPinId,
+		quint64 toNodeId,
+		const QString &toPinId);
+	void onDebugExecutionPaused(const Editor::DebugInstanceInfo &info);
+	void onDebugExecutionResumed(const QString &className, qint64 instanceId);
 	void onPasteClipboardAt(const QPointF &sceneAnchor, bool exactAnchor);
 	void onSelectionContextMenu(const QPointF &scenePos, const QPoint &globalPos);
 	bool hasValidClipboardPayload() const;
@@ -139,6 +160,7 @@ private:
 	void updateZoomLabel(double scale);
 
 	std::unique_ptr<Editor::BlueprintGraphModel> m_graphModel;
+	std::unique_ptr<Editor::BlueprintDebugServer> m_debugServer;
 	Editor::BlueprintGraphicsScene *m_scene = nullptr;
 	Editor::MyBlueprintPanel *m_myBlueprint = nullptr;
 	NodePaletteWidget *m_palette = nullptr;
@@ -153,6 +175,16 @@ private:
 	QLabel *m_zoomLabel = nullptr;
 	QAction *m_attachAction = nullptr;
 	QAction *m_openSelectedAssetAction = nullptr;
+	QAction *m_debugModeAction = nullptr;
+	QAction *m_debugContinueAction = nullptr;
+	QAction *m_debugStepAction = nullptr;
+	QAction *m_debugInstanceComboAction = nullptr;
+	QComboBox *m_debugInstanceCombo = nullptr;
+	QToolButton *m_debugStatusBtn = nullptr;
+	QShortcut *m_debugContinueShortcut = nullptr;
+	QShortcut *m_debugStepShortcut = nullptr;
+	QTimer *m_debugRepaintTimer = nullptr;
+	qint64 m_debugFilterInstanceId = 0;
 	QAction *m_searchViewAction = nullptr;
 	QAction *m_outputLogViewAction = nullptr;
 	QToolButton *m_findToggleBtn = nullptr;

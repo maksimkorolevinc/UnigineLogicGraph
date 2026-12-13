@@ -133,12 +133,31 @@ void BlueprintNodePainter::paint(QPainter *painter, QtNodes::NodeGraphicsObject 
 		QColor bg(48, 49, 52, 245);
 		if (ngo.nodeState().hovered())
 			bg = bg.lighter(115);
-		const QColor border = ngo.isSelected() ? QColor(240, 155, 44) : QColor(86, 88, 92);
-		const double borderW = ngo.isSelected() ? 2.0 : 1.3;
+		const double traceHeat = bpModel->nodeTraceHeat(nodeId);
+		const bool pausedHere = bpModel->isNodePaused(nodeId);
+		if (traceHeat > 0.01 || pausedHere)
+		{
+			const int alpha = pausedHere ? 170 : static_cast<int>(traceHeat * 140.0);
+			painter->setPen(QPen(QColor(255, 168, 42, alpha), 6.0));
+			painter->setBrush(Qt::NoBrush);
+			painter->drawRoundedRect(pill.adjusted(-1.5, -1.5, 1.5, 1.5), 11.5, 11.5);
+		}
+		const QColor border = (pausedHere || traceHeat > 0.01)
+			? QColor(255, 178, 52)
+			: (ngo.isSelected() ? QColor(240, 155, 44) : QColor(86, 88, 92));
+		const double borderW = (pausedHere || ngo.isSelected()) ? 2.2 : (traceHeat > 0.01 ? 2.0 : 1.3);
 
 		painter->setPen(QPen(border, borderW));
 		painter->setBrush(bg);
 		painter->drawRoundedRect(pill, 10.0, 10.0);
+
+		if (bpModel->hasBreakpoint(nodeId))
+		{
+			const QRectF bpRect(-4.0, pill.top() - 4.0, 10.0, 10.0);
+			painter->setPen(QPen(QColor(22, 24, 28), 1.3));
+			painter->setBrush(QColor(224, 56, 64));
+			painter->drawEllipse(bpRect);
+		}
 
 		painter->setPen(Qt::NoPen);
 		painter->setBrush(pinColor);
@@ -207,7 +226,19 @@ void BlueprintNodePainter::paint(QPainter *painter, QtNodes::NodeGraphicsObject 
 	painter->drawLine(QPointF(0.0, headerHeight), QPointF(size.width(), headerHeight));
 	painter->restore();
 
-	// Border reflecting selection, hover, and validation diagnostics
+	const double traceHeat = bpModel ? bpModel->nodeTraceHeat(nodeId) : 0.0;
+	const bool hasBp = bpModel && bpModel->hasBreakpoint(nodeId);
+	const bool pausedHere = bpModel && bpModel->isNodePaused(nodeId);
+
+	if (traceHeat > 0.01 || pausedHere)
+	{
+		const int outerAlpha = pausedHere ? 155 : static_cast<int>(traceHeat * 125.0);
+		painter->setPen(QPen(QColor(255, 168, 42, outerAlpha), 6.0));
+		painter->setBrush(Qt::NoBrush);
+		painter->drawRoundedRect(boundary.adjusted(-1.5, -1.5, 1.5, 1.5), kRadius + 1.5, kRadius + 1.5);
+	}
+
+	// Border reflecting selection, hover, trace glow, and validation diagnostics
 	QColor borderColor = ngo.isSelected() ? QColor(240, 155, 44) : QColor(28, 29, 31);
 	double borderWidth = ngo.isSelected() ? 2.0 : (ngo.nodeState().hovered() ? 1.5 : 1.2);
 	if (ngo.nodeState().hovered() && !ngo.isSelected())
@@ -228,10 +259,46 @@ void BlueprintNodePainter::paint(QPainter *painter, QtNodes::NodeGraphicsObject 
 		borderColor = QColor(235, 178, 56);
 		borderWidth = 1.8;
 	}
+	else if (pausedHere)
+	{
+		borderColor = QColor(255, 206, 72);
+		borderWidth = 2.6;
+	}
+	else if (traceHeat > 0.01)
+	{
+		const int alpha = std::clamp(static_cast<int>(traceHeat * 235.0), 40, 235);
+		borderColor = QColor(255, 168, 42, alpha);
+		borderWidth = 2.4;
+	}
 
 	painter->setPen(QPen(borderColor, borderWidth));
 	painter->setBrush(Qt::NoBrush);
 	painter->drawRoundedRect(boundary, kRadius, kRadius);
+
+	if (hasBp)
+	{
+		const QRectF bpRect(-5.0, -5.0, 12.0, 12.0);
+		painter->setPen(QPen(pausedHere ? QColor(255, 240, 180) : QColor(22, 24, 28), pausedHere ? 1.8 : 1.4));
+		painter->setBrush(QColor(224, 56, 64));
+		painter->drawEllipse(bpRect);
+	}
+
+	if (pausedHere)
+	{
+		painter->save();
+		const QRectF badgeRect(std::max(10.0, size.width() * 0.5 - 28.0), -7.0, 56.0, 14.0);
+		painter->setPen(QPen(QColor(28, 29, 31), 1.2));
+		painter->setBrush(QColor(242, 184, 52));
+		painter->drawRoundedRect(badgeRect, 3.0, 3.0);
+
+		QFont pf = painter->font();
+		pf.setPointSizeF(std::max(7.0, pf.pointSizeF() - 1.5));
+		pf.setBold(true);
+		painter->setFont(pf);
+		painter->setPen(QColor(24, 24, 26));
+		painter->drawText(badgeRect, Qt::AlignCenter, QStringLiteral("PAUSED"));
+		painter->restore();
+	}
 
 	// Caption
 	if (model.nodeData(nodeId, QtNodes::NodeRole::CaptionVisible).toBool())
@@ -397,6 +464,15 @@ void BlueprintConnectionPainter::paint(QPainter *painter, QtNodes::ConnectionGra
 
 	const bool isExec = (outType.id == QStringLiteral("core.exec"));
 	const double baseWidth = isExec ? 2.8 : 2.1;
+	const double wireHeat = bpModel ? bpModel->connectionTraceHeat(cid) : 0.0;
+
+	if (wireHeat > 0.01)
+	{
+		const int haloAlpha = std::clamp(static_cast<int>(wireHeat * 175.0), 20, 175);
+		painter->setPen(QPen(QColor(255, 148, 32, haloAlpha), baseWidth * 3.0, Qt::SolidLine, Qt::RoundCap));
+		painter->setBrush(Qt::NoBrush);
+		painter->drawPath(cubic);
+	}
 
 	if (state.hovered() || cgo.isSelected())
 	{
@@ -414,7 +490,14 @@ void BlueprintConnectionPainter::paint(QPainter *painter, QtNodes::ConnectionGra
 		inColor = inColor.lighter(125);
 	}
 
-	if (outType.id == inType.id || isExec)
+	if (wireHeat > 0.01)
+	{
+		const int coreAlpha = std::clamp(static_cast<int>(wireHeat * 255.0), 40, 255);
+		painter->setPen(QPen(QColor(255, 228, 136, coreAlpha), baseWidth * 1.2, Qt::SolidLine, Qt::RoundCap));
+		painter->setBrush(Qt::NoBrush);
+		painter->drawPath(cubic);
+	}
+	else if (outType.id == inType.id || isExec)
 	{
 		painter->setPen(QPen(outColor, baseWidth, Qt::SolidLine, Qt::RoundCap));
 		painter->setBrush(Qt::NoBrush);

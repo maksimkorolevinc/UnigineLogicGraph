@@ -4,7 +4,7 @@
 
 ---
 
-## Возможности (Blueprint v2 + Phase 3)
+## Возможности (Blueprint v2 + Phase 4)
 
 ### Интеграция с UNIGINE 2.22 Editor
 - **Док-вкладка `Logic Graph`** в окне редактора (`UnigineEditor::WindowManager` + меню **Windows → Logic Graph**), оформленная в каноничной тёмной палитре UNIGINE Editor.
@@ -32,6 +32,9 @@
 - **Auto Layout**, панель диагностики компиляции **`Log`** с переходом к проблемной ноде по клику.
 - **Единый документный `Undo / Redo`** (`Ctrl+Z` / `Ctrl+Y` / `Ctrl+Shift+Z`) на все изменения графа, комментариев, переменных, функций, диспетчеров и параметров инспектора (с возвратом к нужной вкладке и честным снятием маркера `*` при откате до сохранённого состояния).
 - **Полноценный системный буфер обмена** (`Ctrl+C` / `Ctrl+X` / `Ctrl+V` / `Ctrl+D` / `Del`): копирует и переносит ноды (с сохранением свойств и значений пинов), внутренние провода и Comment Box'ы между вкладками графа и между разными `.ugraph` файлами.
+- **Коллекции `List<T>` и приведение типов**: типизированные массивы/списки (`array<T>`, toggle **`[]`** на переменных, параметрах функций и диспетчеров), ноды `Make Array`, **`For Each Loop`** (с `Break`), `Length`, `Get`, `Set`, `Add`, `Remove At`, `Remove Item`, `Contains`, `Find`, `Clear`, а также **`Is Valid`** (exec и pure) и динамический **`Cast To`** (подклассы `Node` и компоненты `Component`).
+- **Продуктивность в больших графах**: глобальный поиск по всем вкладкам, пинам и комментариям (**`Find in Blueprint` (`Ctrl+F`)**), **`Find References`** (ПКМ по переменным, функциям, эвентам или нодам `Get/Set`/`Call`), сворачивание выделения в чистую/обычную функцию (**`Collapse to Function`**) и инструменты выравнивания (**`Align`** / **`Distribute`**).
+- **Визуальная отладка (Live Debugging & Execution Tracing)**: переключатель **`Debug`** рядом с `Compile`, живое свечение выполняющихся нод и проводов в Play Mode, брейкпоинты (**`F9`**), пошаговое выполнение (**`Continue` (`F5`)** / **`Step` (`F10`)**), фильтр запущенных инстансов сцены, вывод значений переменных на паузе (**Watch**) и автоматическое включение фонового тика `Engine.BackgroundUpdate` при подключении отладчика.
 
 ---
 
@@ -41,8 +44,11 @@
 | :--- | :--- |
 | `F7` / `Ctrl+B` | Скомпилировать Blueprint в C# |
 | `Ctrl+S` / `Ctrl+Shift+S` | Сохранить / Сохранить как |
+| `Ctrl+F` | Открыть поиск по блюпринту (`Find in Blueprint`) |
 | `Ctrl+Z` | Отменить (`Undo`) |
 | `Ctrl+Y` / `Ctrl+Shift+Z` | Повторить (`Redo`) |
+| `F9` | Поставить / снять Breakpoint на выделенных нодах |
+| `F5` / `F10` | `Continue` / `Step` (когда граф на паузе) |
 | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | Копировать / Вырезать / Вставить |
 | `Ctrl+D` | Дублировать выделенные ноды и комментарии |
 | `Del` / `Backspace` | Удалить выделенные ноды, провода и комментарии |
@@ -80,14 +86,18 @@ UnigineLogicGraph/
 │   │   ├── NodeCatalog.{h,cpp}           # Открытый каталог нод и контекстный поиск
 │   │   ├── CoreNodes.{h,cpp}             # Базовые ноды (Flow, Time, Math, String, Events, Vars)
 │   │   ├── BlueprintGraph.{h,cpp}        # Blueprint v2 IR, сериализация .ugraph и миграция v1
-│   │   └── BlueprintClipboard.{h,cpp}    # Сериализация и перелинковка выделения для буфера обмена
+│   │   ├── BlueprintClipboard.{h,cpp}    # Сериализация и перелинковка выделения для буфера обмена
+│   │   ├── BlueprintSearch.{h,cpp}       # Поиск по графам/пинам/комментариям и Find References
+│   │   └── GraphRefactor.{h,cpp}         # Рефакторинг выделения (Collapse to Function)
 │   ├── codegen/
-│   │   ├── ICodegenBackend.h             # Интерфейс бэкенда генерации кода
+│   │   ├── ICodegenBackend.h             # Интерфейс бэкенда и настройки компиляции (Debug/Release)
 │   │   └── CSharpComponentBackend.{h,cpp}# Компилятор Blueprint -> UNIGINE C# Component
 │   └── editor/
 │       ├── BlueprintGraphModel.{h,cpp}   # Модель QtNodes поверх BlueprintDocument + единый QUndoStack
+│       ├── BlueprintDebugServer.{h,cpp}  # Локальный TCP-сервер живой отладки и брейкпоинтов
 │       ├── BlueprintGraphicsScene.{h,cpp}# Сцена графа, меню действий, синхронизация комментариев
-│       ├── BlueprintPainters.{h,cpp}     # Отрисовка нод, пинов и проводов в стиле Blueprint
+│       ├── BlueprintPainters.{h,cpp}     # Отрисовка нод, пинов, проводов, брейкпоинтов и trace-свечения
+│       ├── BlueprintSearchPanel.{h,cpp}  # Панель поиска Find in Blueprint и Find References
 │       ├── CommentBoxGraphicsItem.{h,cpp}# Интерактивные Comment Box'ы
 │       ├── CompileOutputPanel.{h,cpp}    # Панель логов и кликабельных диагностик компиляции
 │       ├── DetailsPanel.{h,cpp}          # Инспектор: Class Settings, ноды, пины, переменные, функции, события

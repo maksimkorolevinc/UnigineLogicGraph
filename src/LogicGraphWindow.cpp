@@ -3,6 +3,7 @@
 #include "LogicGraphView.h"
 #include "NodePaletteWidget.h"
 #include "codegen/CSharpComponentBackend.h"
+#include "editor/BlueprintDebugServer.h"
 #include "editor/BlueprintGraphModel.h"
 #include "editor/BlueprintGraphicsScene.h"
 #include "editor/BlueprintSearchPanel.h"
@@ -223,6 +224,18 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	m_graphModel = std::make_unique<Editor::BlueprintGraphModel>(nullptr);
 	m_graphModel->reloadExternalCatalogs(discoverCatalogDirectories());
 
+	m_debugServer = std::make_unique<Editor::BlueprintDebugServer>(this);
+	m_debugServer->start(Editor::BlueprintDebugServer::kDefaultDebugPort);
+	m_debugRepaintTimer = new QTimer(this);
+	m_debugRepaintTimer->setInterval(33);
+	connect(m_debugRepaintTimer, &QTimer::timeout, this, [this]() {
+		const bool keepRunning = m_graphModel ? m_graphModel->pruneExpiredTraceGlow() : false;
+		if (m_scene)
+			m_scene->update();
+		if (!keepRunning && m_debugRepaintTimer)
+			m_debugRepaintTimer->stop();
+	});
+
 	m_scene = new Editor::BlueprintGraphicsScene(*m_graphModel, this);
 	m_myBlueprint = new Editor::MyBlueprintPanel(m_graphModel.get(), this);
 	m_palette = new NodePaletteWidget(m_graphModel.get(), this);
@@ -320,6 +333,9 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	editMenu->addAction(QStringLiteral("Add Comment Box (C)"), this, &LogicGraphWindow::onAddCommentBox);
 	editMenu->addAction(QStringLiteral("Find in Blueprint... (Ctrl+F)"), this, &LogicGraphWindow::onOpenFindInBlueprint);
 	editMenu->addSeparator();
+	QAction *editBreakpointAct = editMenu->addAction(QStringLiteral("Toggle Breakpoint (F9)"), this, &LogicGraphWindow::onToggleBreakpointSelected);
+	QAction *editClearBpsAct = editMenu->addAction(QStringLiteral("Clear All Breakpoints"), this, &LogicGraphWindow::onClearAllBreakpoints);
+	editMenu->addSeparator();
 	QAction *editCollapseAct = editMenu->addAction(QStringLiteral("Collapse to Function..."), this, &LogicGraphWindow::onCollapseSelectionToFunction);
 	QMenu *editAlignMenu = editMenu->addMenu(QStringLiteral("Align"));
 	QAction *editAlignLeftAct = editAlignMenu->addAction(QStringLiteral("Align Left"), this, [this]() { onAlignSelectedNodes(NodeAlignMode::Left); });
@@ -330,7 +346,7 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	QAction *editDistHorizAct = editAlignMenu->addAction(QStringLiteral("Distribute Horizontally"), this, [this]() { onDistributeSelectedNodes(true); });
 	QAction *editDistVertAct = editAlignMenu->addAction(QStringLiteral("Distribute Vertically"), this, [this]() { onDistributeSelectedNodes(false); });
 
-	connect(editMenu, &QMenu::aboutToShow, this, [this, editUndoAct, editRedoAct, editCutAct, editCopyAct, editPasteAct, editDupAct, editDelAct, editCollapseAct, editAlignLeftAct, editAlignRightAct, editAlignTopAct, editAlignBottomAct, editDistHorizAct, editDistVertAct]() {
+	connect(editMenu, &QMenu::aboutToShow, this, [this, editUndoAct, editRedoAct, editCutAct, editCopyAct, editPasteAct, editDupAct, editDelAct, editBreakpointAct, editClearBpsAct, editCollapseAct, editAlignLeftAct, editAlignRightAct, editAlignTopAct, editAlignBottomAct, editDistHorizAct, editDistVertAct]() {
 		const bool canUndo = m_graphModel && m_graphModel->undoStack().canUndo();
 		const bool canRedo = m_graphModel && m_graphModel->undoStack().canRedo();
 		const QString undoTxt = m_graphModel ? m_graphModel->undoStack().undoText() : QString();
@@ -379,6 +395,8 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 		editDupAct->setEnabled(hasCopyable);
 		editPasteAct->setEnabled(hasValidClipboardPayload());
 		editDelAct->setEnabled(hasCopyable || hasCompleteWire);
+		editBreakpointAct->setEnabled(canToggleBreakpointOnSelection());
+		editClearBpsAct->setEnabled(m_graphModel && !m_graphModel->allBreakpointKeys().isEmpty());
 		editCollapseAct->setEnabled(canCollapseCurrentSelection());
 		const bool canAlign = (selectedNodeCount >= 2);
 		const bool canDistribute = (selectedNodeCount >= 3);
@@ -420,6 +438,51 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	compileAct->setToolTip(QStringLiteral("Compile Blueprint to C# (F7 / Ctrl+B)"));
 	if (QWidget *compileBtn = toolbar->widgetForAction(compileAct))
 		compileBtn->setObjectName(QStringLiteral("LogicGraphCompileButton"));
+
+	m_debugModeAction = toolbar->addAction(QStringLiteral("Debug"));
+	m_debugModeAction->setCheckable(true);
+	m_debugModeAction->setChecked(false);
+	m_debugModeAction->setToolTip(QStringLiteral("Compile Blueprint with Live Debugging & Execution Tracing (Play Mode)"));
+	if (QWidget *dbgBtn = toolbar->widgetForAction(m_debugModeAction))
+		dbgBtn->setObjectName(QStringLiteral("LogicGraphDebugButton"));
+	connect(m_debugModeAction, &QAction::toggled, this, [this](bool checked) {
+		if (checked && m_compileOutput)
+		{
+			m_compileOutput->appendStatusMessage(
+				QStringLiteral("[Debug] Live Debug enabled — compile Blueprint (F7) before launching Play Mode."));
+		}
+		if (!checked && m_graphModel)
+		{
+			m_graphModel->clearDebugTraceState();
+			if (m_scene)
+				m_scene->update();
+		}
+		refreshDebugUiState();
+	});
+
+	m_debugInstanceCombo = new QComboBox(toolbar);
+	m_debugInstanceCombo->setFixedWidth(135);
+	m_debugInstanceCombo->setToolTip(QStringLiteral("Filter live trace / pause by running Node instance"));
+	m_debugInstanceCombo->addItem(QStringLiteral("All Instances"), static_cast<qint64>(0));
+	m_debugInstanceComboAction = toolbar->addWidget(m_debugInstanceCombo);
+	m_debugInstanceComboAction->setVisible(false);
+	connect(m_debugInstanceCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int index) {
+		m_debugFilterInstanceId = (index >= 0) ? m_debugInstanceCombo->itemData(index).toLongLong() : 0;
+		refreshDebugUiState();
+	});
+
+	m_debugContinueAction = toolbar->addAction(QStringLiteral("Continue"), this, &LogicGraphWindow::onDebugContinue);
+	m_debugContinueAction->setToolTip(QStringLiteral("Resume paused Blueprint execution (F5)"));
+	if (QWidget *contBtn = toolbar->widgetForAction(m_debugContinueAction))
+		contBtn->setObjectName(QStringLiteral("LogicGraphContinueButton"));
+	m_debugContinueAction->setVisible(false);
+
+	m_debugStepAction = toolbar->addAction(QStringLiteral("Step"), this, &LogicGraphWindow::onDebugStep);
+	m_debugStepAction->setToolTip(QStringLiteral("Step to next execution node (F10)"));
+	if (QWidget *stepBtn = toolbar->widgetForAction(m_debugStepAction))
+		stepBtn->setObjectName(QStringLiteral("LogicGraphStepButton"));
+	m_debugStepAction->setVisible(false);
+
 	m_attachAction = toolbar->addAction(QStringLiteral("Attach to Selected"), this, &LogicGraphWindow::onAttachToSelectedNodes);
 	m_attachAction->setToolTip(QStringLiteral("Attach this compiled component to currently selected node(s) in the UNIGINE scene"));
 	m_openSelectedAssetAction = toolbar->addAction(QStringLiteral("Open Asset"), this, &LogicGraphWindow::onOpenSelectedEditorAsset);
@@ -487,6 +550,30 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	m_statusLabel = new QLabel(statusBar);
 	m_statusLabel->setProperty("lgRole", QStringLiteral("status"));
 
+	m_debugStatusBtn = new QToolButton(statusBar);
+	m_debugStatusBtn->setText(QStringLiteral("Live"));
+	m_debugStatusBtn->setAutoRaise(true);
+	m_debugStatusBtn->setProperty("lgCompact", true);
+	m_debugStatusBtn->setFixedHeight(20);
+	m_debugStatusBtn->setVisible(false);
+	m_debugStatusBtn->setToolTip(QStringLiteral("Live Debugger status (click to jump to paused node)"));
+	connect(m_debugStatusBtn, &QToolButton::clicked, this, [this]() {
+		if (!m_debugServer || !m_graphModel)
+			return;
+		if (const auto paused = m_debugServer->pausedInstanceForClass(
+				m_graphModel->document().className,
+				m_debugFilterInstanceId))
+		{
+			if (!paused->pausedGraphId.isEmpty() && paused->pausedNodeId != 0)
+			{
+				onSearchMatchActivated(
+					paused->pausedGraphId,
+					Core::SearchTargetKind::Node,
+					paused->pausedNodeId);
+			}
+		}
+	});
+
 	m_findToggleBtn = new QToolButton(statusBar);
 	m_findToggleBtn->setText(QStringLiteral("Find"));
 	m_findToggleBtn->setCheckable(true);
@@ -550,6 +637,7 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	connect(m_view, &QtNodes::GraphicsView::scaleChanged, this, &LogicGraphWindow::updateZoomLabel);
 
 	statusLayout->addWidget(m_statusLabel, 1);
+	statusLayout->addWidget(m_debugStatusBtn);
 	statusLayout->addWidget(m_findToggleBtn);
 	statusLayout->addWidget(m_logToggleBtn);
 	statusLayout->addWidget(zoomOutBtn);
@@ -637,7 +725,21 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	connect(m_graphModel.get(), &Editor::BlueprintGraphModel::documentMetaChanged, this, [this]() {
 		updateWindowTitle();
 		updateStatusBar();
+		syncBreakpointsToDebugServer();
+		refreshDebugUiState();
 	});
+	connect(m_graphModel.get(), &Editor::BlueprintGraphModel::breakpointsChanged, this, [this]() {
+		syncBreakpointsToDebugServer();
+		if (m_scene)
+			m_scene->update();
+	});
+	if (m_debugServer)
+	{
+		connect(m_debugServer.get(), &Editor::BlueprintDebugServer::instancesChanged, this, &LogicGraphWindow::refreshDebugUiState);
+		connect(m_debugServer.get(), &Editor::BlueprintDebugServer::executionTraced, this, &LogicGraphWindow::onDebugExecutionTraced);
+		connect(m_debugServer.get(), &Editor::BlueprintDebugServer::executionPaused, this, &LogicGraphWindow::onDebugExecutionPaused);
+		connect(m_debugServer.get(), &Editor::BlueprintDebugServer::executionResumed, this, &LogicGraphWindow::onDebugExecutionResumed);
+	}
 	connect(m_graphModel.get(), &Editor::BlueprintGraphModel::graphsChanged, this, [this]() {
 		rebuildGraphTabs();
 	});
@@ -673,6 +775,14 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	connect(frameSc, &QShortcut::activated, this, &LogicGraphWindow::onFrameSelectionOrFit);
 	auto *commentSc = new QShortcut(QKeySequence(Qt::Key_C), m_view, nullptr, nullptr, Qt::WidgetWithChildrenShortcut);
 	connect(commentSc, &QShortcut::activated, this, &LogicGraphWindow::onAddCommentBox);
+	auto *bpSc = new QShortcut(QKeySequence(Qt::Key_F9), this, nullptr, nullptr, Qt::WidgetWithChildrenShortcut);
+	connect(bpSc, &QShortcut::activated, this, &LogicGraphWindow::onToggleBreakpointSelected);
+	m_debugContinueShortcut = new QShortcut(QKeySequence(Qt::Key_F5), this, nullptr, nullptr, Qt::WidgetWithChildrenShortcut);
+	m_debugContinueShortcut->setEnabled(false);
+	connect(m_debugContinueShortcut, &QShortcut::activated, this, &LogicGraphWindow::onDebugContinue);
+	m_debugStepShortcut = new QShortcut(QKeySequence(Qt::Key_F10), this, nullptr, nullptr, Qt::WidgetWithChildrenShortcut);
+	m_debugStepShortcut->setEnabled(false);
+	connect(m_debugStepShortcut, &QShortcut::activated, this, &LogicGraphWindow::onDebugStep);
 
 	m_pendingAttachTimeout = new QTimer(this);
 	m_pendingAttachTimeout->setSingleShot(true);
@@ -785,6 +895,14 @@ LogicGraphWindow::~LogicGraphWindow()
 {
 	if (qApp)
 		qApp->removeEventFilter(this);
+	if (m_debugRepaintTimer)
+		m_debugRepaintTimer->stop();
+	if (m_debugServer)
+	{
+		m_debugServer->disconnect(this);
+		m_debugServer->stop();
+		m_debugServer.reset();
+	}
 	m_unigineConnections.disconnectAll();
 	if (UnigineEditor::Selection *sel = UnigineEditor::Selection::instance())
 		disconnect(sel, nullptr, this, nullptr);
@@ -1215,11 +1333,18 @@ void LogicGraphWindow::onCompileBlueprint()
 	if (!m_graphModel)
 		return;
 
+	Codegen::CompileOptions opts;
+	opts.enableDebugInstrumentation = (m_debugModeAction && m_debugModeAction->isChecked());
+	opts.debugPort = (m_debugServer && m_debugServer->isListening())
+		? m_debugServer->serverPort()
+		: Editor::BlueprintDebugServer::kDefaultDebugPort;
+
 	const Codegen::CSharpComponentBackend backend;
 	const Codegen::CompileResult result = backend.compile(
 		m_graphModel->document(),
 		m_graphModel->types(),
-		m_graphModel->catalog());
+		m_graphModel->catalog(),
+		opts);
 
 	m_graphModel->applyCompileDiagnostics(result.diagnostics);
 
@@ -1294,6 +1419,15 @@ void LogicGraphWindow::onCompileBlueprint()
 	setOutputLogVisible(true);
 	if (notified)
 		m_compileOutput->appendStatusMessage(QStringLiteral("[Asset] Synced %1 with UNIGINE AssetManager").arg(m_lastCompiledCsVirtualPath));
+	if (opts.enableDebugInstrumentation)
+	{
+		m_compileOutput->appendStatusMessage(
+			QStringLiteral("[Debug] Instrumented build active (TCP loopback port %1). Press Play in UNIGINE Editor to trace.")
+				.arg(opts.debugPort));
+	}
+	syncBreakpointsToDebugServer();
+	m_graphModel->clearDebugTraceState();
+	refreshDebugUiState();
 	if (m_palette)
 		m_palette->refreshProjectScripts();
 	if (m_detailsPanel)
@@ -2068,6 +2202,8 @@ void LogicGraphWindow::onSelectionContextMenu(const QPointF &scenePos, const QPo
 	});
 	pasteAct->setEnabled(hasValidClipboardPayload());
 	menu.addSeparator();
+	if (canToggleBreakpointOnSelection())
+		menu.addAction(QStringLiteral("Toggle Breakpoint (F9)"), this, &LogicGraphWindow::onToggleBreakpointSelected);
 	if (canCollapseCurrentSelection())
 		menu.addAction(QStringLiteral("Collapse to Function..."), this, &LogicGraphWindow::onCollapseSelectionToFunction);
 	if (m_scene->selectedNodes().size() >= 2)
@@ -2798,8 +2934,243 @@ void LogicGraphWindow::updateStatusBar()
 			.arg(m_graphModel->activeGraph().name)
 			.arg(nodeCount));
 	m_statusLabel->setToolTip(
-		QStringLiteral("Catalog: %1 nodes\nShortcuts: F7 / Ctrl+B Compile | Ctrl+S Save | Ctrl+F Find | Ctrl+Z/Y Undo/Redo | Ctrl+C/X/V Copy/Cut/Paste | Ctrl+D Duplicate | F Frame | C Comment")
+		QStringLiteral("Catalog: %1 nodes\nShortcuts: F7 / Ctrl+B Compile | Ctrl+S Save | Ctrl+F Find | F9 Breakpoint | F5/F10 Continue/Step | Ctrl+Z/Y Undo/Redo | Ctrl+C/X/V Copy/Cut/Paste | Ctrl+D Duplicate | F Frame | C Comment")
 			.arg(m_graphModel->catalog().allNodes().size()));
+}
+
+bool LogicGraphWindow::canToggleBreakpointOnSelection() const
+{
+	if (!m_scene || !m_graphModel)
+		return false;
+	for (QtNodes::NodeGraphicsObject *ngo : m_scene->selectedNodes())
+	{
+		if (ngo && m_graphModel->canHaveBreakpoint(ngo->nodeId()))
+			return true;
+	}
+	return false;
+}
+
+void LogicGraphWindow::onToggleBreakpointSelected()
+{
+	if (!m_scene || !m_graphModel)
+		return;
+
+	bool anyToggled = false;
+	bool anyAdded = false;
+	{
+		Editor::ScopedUndoTransaction tx(m_graphModel.get(), QStringLiteral("Toggle Breakpoint"));
+		for (QtNodes::NodeGraphicsObject *ngo : m_scene->selectedNodes())
+		{
+			if (!ngo)
+				continue;
+			const QtNodes::NodeId nid = ngo->nodeId();
+			if (!m_graphModel->canHaveBreakpoint(nid))
+				continue;
+			const bool wasSet = m_graphModel->hasBreakpoint(nid);
+			m_graphModel->toggleBreakpoint(nid);
+			anyToggled = true;
+			if (!wasSet && m_graphModel->hasBreakpoint(nid))
+				anyAdded = true;
+		}
+	}
+
+	if (!anyToggled)
+		return;
+
+	if (anyAdded && m_debugModeAction && !m_debugModeAction->isChecked())
+		m_debugModeAction->setChecked(true);
+	syncBreakpointsToDebugServer();
+	if (m_scene)
+		m_scene->update();
+}
+
+void LogicGraphWindow::onClearAllBreakpoints()
+{
+	if (!m_graphModel)
+		return;
+	m_graphModel->clearAllBreakpoints();
+	syncBreakpointsToDebugServer();
+	if (m_scene)
+		m_scene->update();
+}
+
+void LogicGraphWindow::onDebugContinue()
+{
+	if (!m_debugServer || !m_graphModel)
+		return;
+	m_debugServer->continueInstance(m_graphModel->document().className, m_debugFilterInstanceId);
+}
+
+void LogicGraphWindow::onDebugStep()
+{
+	if (!m_debugServer || !m_graphModel)
+		return;
+	m_debugServer->stepInstance(m_graphModel->document().className, m_debugFilterInstanceId);
+}
+
+void LogicGraphWindow::syncBreakpointsToDebugServer()
+{
+	if (!m_debugServer || !m_graphModel)
+		return;
+	m_debugServer->setBreakpoints(m_graphModel->document().className, m_graphModel->allBreakpointKeys());
+}
+
+void LogicGraphWindow::refreshDebugUiState()
+{
+	if (!m_graphModel)
+		return;
+
+	const QString cls = m_graphModel->document().className;
+	std::vector<Editor::DebugInstanceInfo> instances;
+	std::optional<Editor::DebugInstanceInfo> paused;
+	if (m_debugServer)
+	{
+		instances = m_debugServer->instancesForClass(cls);
+		paused = m_debugServer->pausedInstanceForClass(cls, m_debugFilterInstanceId);
+	}
+
+	if (m_debugInstanceCombo && m_debugInstanceComboAction)
+	{
+		const qint64 prevFilter = m_debugFilterInstanceId;
+		const bool prevBlock = m_debugInstanceCombo->blockSignals(true);
+		m_debugInstanceCombo->clear();
+		m_debugInstanceCombo->addItem(QStringLiteral("All Instances"), static_cast<qint64>(0));
+		int restoreIdx = 0;
+		for (const Editor::DebugInstanceInfo &inst : instances)
+		{
+			const QString itemLabel = QStringLiteral("%1#%2%3")
+				.arg(inst.nodeName.isEmpty() ? QStringLiteral("Node") : inst.nodeName)
+				.arg(inst.instanceId)
+				.arg(inst.paused ? QStringLiteral(" [Paused]") : QString());
+			m_debugInstanceCombo->addItem(itemLabel, inst.instanceId);
+			if (inst.instanceId == prevFilter)
+				restoreIdx = m_debugInstanceCombo->count() - 1;
+		}
+		m_debugInstanceCombo->setCurrentIndex(restoreIdx);
+		m_debugFilterInstanceId = m_debugInstanceCombo->itemData(restoreIdx).toLongLong();
+		m_debugInstanceCombo->blockSignals(prevBlock);
+		m_debugInstanceComboAction->setVisible(!instances.empty());
+	}
+
+	if (m_debugFilterInstanceId != 0 && m_debugServer)
+		paused = m_debugServer->pausedInstanceForClass(cls, m_debugFilterInstanceId);
+
+	const bool isPaused = paused.has_value();
+	if (m_debugContinueAction)
+		m_debugContinueAction->setVisible(isPaused);
+	if (m_debugStepAction)
+		m_debugStepAction->setVisible(isPaused);
+	if (m_debugContinueShortcut)
+		m_debugContinueShortcut->setEnabled(isPaused);
+	if (m_debugStepShortcut)
+		m_debugStepShortcut->setEnabled(isPaused);
+
+	if (m_debugStatusBtn)
+	{
+		if (isPaused)
+		{
+			m_debugStatusBtn->setText(QStringLiteral("PAUSED"));
+			m_debugStatusBtn->setStyleSheet(QStringLiteral("color: #F2B834; font-weight: 600;"));
+			m_debugStatusBtn->setVisible(true);
+		}
+		else if (!instances.empty())
+		{
+			m_debugStatusBtn->setText(QStringLiteral("Live (%1)").arg(instances.size()));
+			m_debugStatusBtn->setStyleSheet(QStringLiteral("color: #93D73B; font-weight: 600;"));
+			m_debugStatusBtn->setVisible(true);
+		}
+		else
+		{
+			m_debugStatusBtn->setVisible(false);
+		}
+	}
+
+	if (!isPaused && m_graphModel)
+	{
+		m_graphModel->setPausedNode(QString(), 0);
+		if (m_scene)
+			m_scene->update();
+	}
+}
+
+void LogicGraphWindow::onDebugExecutionTraced(
+	const QString &className,
+	qint64 instanceId,
+	const QString &graphId,
+	quint64 fromNodeId,
+	const QString &fromPinId,
+	quint64 toNodeId,
+	const QString &toPinId)
+{
+	if (!m_graphModel || className != m_graphModel->document().className)
+		return;
+	if (m_debugFilterInstanceId != 0 && m_debugFilterInstanceId != instanceId)
+		return;
+
+	m_graphModel->recordExecutionTrace(graphId, fromNodeId, fromPinId, toNodeId, toPinId);
+	if (m_scene)
+		m_scene->update();
+	if (m_debugRepaintTimer && !m_debugRepaintTimer->isActive())
+		m_debugRepaintTimer->start();
+}
+
+void LogicGraphWindow::onDebugExecutionPaused(const Editor::DebugInstanceInfo &info)
+{
+	if (!m_graphModel || info.className != m_graphModel->document().className)
+		return;
+	if (m_debugFilterInstanceId != 0 && m_debugFilterInstanceId != info.instanceId)
+		return;
+
+	m_graphModel->setPausedNode(info.pausedGraphId, info.pausedNodeId);
+	if (!info.pausedGraphId.isEmpty() && info.pausedNodeId != 0)
+		onSearchMatchActivated(info.pausedGraphId, Core::SearchTargetKind::Node, info.pausedNodeId);
+	refreshDebugUiState();
+	if (m_scene)
+		m_scene->update();
+
+	if (m_compileOutput)
+	{
+		QString nodeTitle = QStringLiteral("Node #%1").arg(info.pausedNodeId);
+		if (const Core::FunctionGraph *fg = m_graphModel->document().findGraph(info.pausedGraphId))
+		{
+			if (const Core::NodeInstance *ni = fg->findNode(info.pausedNodeId))
+				nodeTitle = Core::resolveNodeDisplayTitle(m_graphModel->document(), *fg, *ni, m_graphModel->types(), m_graphModel->catalog());
+		}
+
+		QStringList varKeys = info.pausedVars.keys();
+		varKeys.sort(Qt::CaseInsensitive);
+		QStringList varParts;
+		varParts.reserve(varKeys.size());
+		for (const QString &k : varKeys)
+			varParts << QStringLiteral("%1 = %2").arg(k, info.pausedVars.value(k));
+
+		const QString varsSummary = varParts.isEmpty()
+			? QStringLiteral("(no blueprint variables)")
+			: varParts.join(QStringLiteral(", "));
+
+		m_compileOutput->appendStatusMessage(
+			QStringLiteral("[Debug] Paused at '%1' (#%2) [%3#%4] — %5")
+				.arg(nodeTitle)
+				.arg(info.pausedNodeId)
+				.arg(info.nodeName.isEmpty() ? QStringLiteral("Node") : info.nodeName)
+				.arg(info.instanceId)
+				.arg(varsSummary));
+		updateLogToggleText();
+		setOutputLogVisible(true);
+	}
+}
+
+void LogicGraphWindow::onDebugExecutionResumed(const QString &className, qint64 instanceId)
+{
+	if (!m_graphModel || className != m_graphModel->document().className)
+		return;
+	if (m_debugFilterInstanceId != 0 && m_debugFilterInstanceId != instanceId)
+		return;
+
+	m_graphModel->setPausedNode(QString(), 0);
+	refreshDebugUiState();
+	if (m_scene)
+		m_scene->update();
 }
 
 void LogicGraphWindow::updateZoomLabel(double scale)

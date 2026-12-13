@@ -154,7 +154,8 @@ public:
 		std::vector<QStringList> &timerTickBlocks,
 		QSet<QString> &emittedTimerTickKeys,
 		std::vector<QStringList> &shutdownBlocks,
-		QSet<QString> &emittedShutdownKeys)
+		QSet<QString> &emittedShutdownKeys,
+		const CompileOptions &options = CompileOptions{})
 		: m_doc(doc)
 		, m_graph(graph)
 		, m_types(types)
@@ -171,6 +172,7 @@ public:
 		, m_emittedTimerTickKeys(emittedTimerTickKeys)
 		, m_shutdownBlocks(shutdownBlocks)
 		, m_emittedShutdownKeys(emittedShutdownKeys)
+		, m_options(options)
 	{
 		pushScope();
 	}
@@ -359,13 +361,20 @@ public:
 	{
 		const auto [nextId, nextPin] = nextExecTarget(nodeId, outExecPinId);
 		if (nextId != 0)
-			emitSubChain(nextId, nextPin, stopAtNodeId);
+			emitSubChain(nextId, nextPin, stopAtNodeId, nodeId, outExecPinId);
 	}
 
-	void emitSubChain(quint64 startNodeId, const QString &startInPinId, quint64 stopAtNodeId = 0) override
+	void emitSubChain(
+		quint64 startNodeId,
+		const QString &startInPinId,
+		quint64 stopAtNodeId = 0,
+		quint64 fromNodeId = 0,
+		const QString &fromOutPinId = {}) override
 	{
 		quint64 curId = startNodeId;
 		QString curInPin = startInPinId;
+		quint64 prevNodeId = fromNodeId;
+		QString prevOutPin = fromOutPinId;
 		std::unordered_set<quint64> chainVisited;
 
 		while (curId != 0 && curId != stopAtNodeId)
@@ -392,6 +401,16 @@ public:
 					curId,
 					QStringLiteral("Unknown node descriptor '%1'").arg(node->descriptorId));
 				break;
+			}
+
+			if (m_options.enableDebugInstrumentation)
+			{
+				addLine(QStringLiteral("_LgTrace(%1, %2UL, %3, %4UL, %5);")
+					.arg(escapeCSharpAttributeString(m_graph.id))
+					.arg(prevNodeId)
+					.arg(escapeCSharpAttributeString(prevOutPin))
+					.arg(curId)
+					.arg(escapeCSharpAttributeString(curInPin)));
 			}
 
 			if (desc->binding.kind == QStringLiteral("emitter"))
@@ -422,6 +441,17 @@ public:
 				const auto pins = m_doc.resolveNodePins(*node, m_catalog, &m_graph);
 				const QString nextOutPin = firstExecOutPinId(pins);
 				const auto [nextId, nextPin] = nextExecTarget(curId, nextOutPin);
+				if (m_options.enableDebugInstrumentation && nextId != 0 && nextId == stopAtNodeId)
+				{
+					addLine(QStringLiteral("_LgTraceWire(%1, %2UL, %3, %4UL, %5);")
+						.arg(escapeCSharpAttributeString(m_graph.id))
+						.arg(curId)
+						.arg(escapeCSharpAttributeString(nextOutPin))
+						.arg(nextId)
+						.arg(escapeCSharpAttributeString(nextPin)));
+				}
+				prevNodeId = curId;
+				prevOutPin = nextOutPin;
 				curId = nextId;
 				curInPin = nextPin;
 			}
@@ -434,6 +464,17 @@ public:
 				const auto pins = m_doc.resolveNodePins(*node, m_catalog, &m_graph);
 				const QString nextOutPin = firstExecOutPinId(pins);
 				const auto [nextId, nextPin] = nextExecTarget(curId, nextOutPin);
+				if (m_options.enableDebugInstrumentation && nextId != 0 && nextId == stopAtNodeId)
+				{
+					addLine(QStringLiteral("_LgTraceWire(%1, %2UL, %3, %4UL, %5);")
+						.arg(escapeCSharpAttributeString(m_graph.id))
+						.arg(curId)
+						.arg(escapeCSharpAttributeString(nextOutPin))
+						.arg(nextId)
+						.arg(escapeCSharpAttributeString(nextPin)));
+				}
+				prevNodeId = curId;
+				prevOutPin = nextOutPin;
 				curId = nextId;
 				curInPin = nextPin;
 			}
@@ -443,6 +484,17 @@ public:
 				const auto pins = m_doc.resolveNodePins(*node, m_catalog, &m_graph);
 				const QString nextOutPin = firstExecOutPinId(pins);
 				const auto [nextId, nextPin] = nextExecTarget(curId, nextOutPin);
+				if (m_options.enableDebugInstrumentation && nextId != 0 && nextId == stopAtNodeId)
+				{
+					addLine(QStringLiteral("_LgTraceWire(%1, %2UL, %3, %4UL, %5);")
+						.arg(escapeCSharpAttributeString(m_graph.id))
+						.arg(curId)
+						.arg(escapeCSharpAttributeString(nextOutPin))
+						.arg(nextId)
+						.arg(escapeCSharpAttributeString(nextPin)));
+				}
+				prevNodeId = curId;
+				prevOutPin = nextOutPin;
 				curId = nextId;
 				curInPin = nextPin;
 			}
@@ -799,6 +851,7 @@ private:
 	QSet<QString> &m_emittedTimerTickKeys;
 	std::vector<QStringList> &m_shutdownBlocks;
 	QSet<QString> &m_emittedShutdownKeys;
+	CompileOptions m_options;
 	std::vector<ScopeFrame> m_scopes;
 	std::unordered_set<quint64> m_activePureEval;
 	QStringList m_lines;
@@ -833,7 +886,10 @@ void emitConditionalFork(
 	const QString &truePin,
 	quint64 falseId,
 	const QString &falsePin,
-	quint64 stopAtNodeId)
+	quint64 stopAtNodeId,
+	quint64 sourceNodeId = 0,
+	const QString &trueOutPin = {},
+	const QString &falseOutPin = {})
 {
 	const quint64 mergeId = ctx.findMergeNode(trueId, falseId);
 	const quint64 branchStopId = (mergeId != 0) ? mergeId : stopAtNodeId;
@@ -843,20 +899,20 @@ void emitConditionalFork(
 	if (hasTrue)
 	{
 		ctx.openBlock(QStringLiteral("if (%1)").arg(condExpr));
-		ctx.emitSubChain(trueId, truePin, branchStopId);
+		ctx.emitSubChain(trueId, truePin, branchStopId, sourceNodeId, trueOutPin);
 		ctx.closeBlock();
 
 		if (hasFalse)
 		{
 			ctx.openBlock(QStringLiteral("else"));
-			ctx.emitSubChain(falseId, falsePin, branchStopId);
+			ctx.emitSubChain(falseId, falsePin, branchStopId, sourceNodeId, falseOutPin);
 			ctx.closeBlock();
 		}
 	}
 	else if (hasFalse)
 	{
 		ctx.openBlock(QStringLiteral("if (!(%1))").arg(condExpr));
-		ctx.emitSubChain(falseId, falsePin, branchStopId);
+		ctx.emitSubChain(falseId, falsePin, branchStopId, sourceNodeId, falseOutPin);
 		ctx.closeBlock();
 	}
 
@@ -903,7 +959,7 @@ void emitSwitchBlock(
 		const auto [tid, tpin] = ctx.nextExecTarget(node.id, c.pinId);
 		ctx.openBlock(QStringLiteral("case %1:").arg(c.csharpLiteral));
 		if (tid != 0 && tid != branchStopId)
-			ctx.emitSubChain(tid, tpin, branchStopId);
+			ctx.emitSubChain(tid, tpin, branchStopId, node.id, c.pinId);
 		if (!ctx.lastLineIsTerminator())
 			ctx.addLine(QStringLiteral("break;"));
 		ctx.closeBlock();
@@ -912,7 +968,7 @@ void emitSwitchBlock(
 	if (defId != 0 && defId != branchStopId)
 	{
 		ctx.openBlock(QStringLiteral("default:"));
-		ctx.emitSubChain(defId, defPin, branchStopId);
+		ctx.emitSubChain(defId, defPin, branchStopId, node.id, QStringLiteral("default"));
 		if (!ctx.lastLineIsTerminator())
 			ctx.addLine(QStringLiteral("break;"));
 		ctx.closeBlock();
@@ -1361,7 +1417,9 @@ void registerDefaultCSharpEmitters(CSharpNodeEmitterRegistry &registry)
 			const QString cond = ctx.resolveInput(node.id, QStringLiteral("condition"));
 			const auto [trueId, truePin] = ctx.nextExecTarget(node.id, QStringLiteral("true"));
 			const auto [falseId, falsePin] = ctx.nextExecTarget(node.id, QStringLiteral("false"));
-			emitConditionalFork(ctx, cond, trueId, truePin, falseId, falsePin, stopAtNodeId);
+			emitConditionalFork(
+				ctx, cond, trueId, truePin, falseId, falsePin, stopAtNodeId,
+				node.id, QStringLiteral("true"), QStringLiteral("false"));
 			outContinue = false;
 			return true;
 		});
@@ -1685,7 +1743,9 @@ void registerDefaultCSharpEmitters(CSharpNodeEmitterRegistry &registry)
 			const auto [aId, aPin] = ctx.nextExecTarget(node.id, QStringLiteral("a"));
 			const auto [bId, bPin] = ctx.nextExecTarget(node.id, QStringLiteral("b"));
 			ctx.setScopedOutput(node.id, QStringLiteral("is_a"), localIsA);
-			emitConditionalFork(ctx, localIsA, aId, aPin, bId, bPin, stopAtNodeId);
+			emitConditionalFork(
+				ctx, localIsA, aId, aPin, bId, bPin, stopAtNodeId,
+				node.id, QStringLiteral("a"), QStringLiteral("b"));
 			outContinue = false;
 			return true;
 		});
@@ -1714,7 +1774,10 @@ void registerDefaultCSharpEmitters(CSharpNodeEmitterRegistry &registry)
 				validPin,
 				notValidId,
 				notValidPin,
-				stopAtNodeId);
+				stopAtNodeId,
+				node.id,
+				QStringLiteral("valid"),
+				QStringLiteral("not_valid"));
 			outContinue = false;
 			return true;
 		});
@@ -1769,7 +1832,9 @@ void registerDefaultCSharpEmitters(CSharpNodeEmitterRegistry &registry)
 			ctx.setScopedOutput(node.id, QStringLiteral("result"), castVar);
 			const auto [successId, successPin] = ctx.nextExecTarget(node.id, QStringLiteral("success"));
 			const auto [failedId, failedPin] = ctx.nextExecTarget(node.id, QStringLiteral("failed"));
-			emitConditionalFork(ctx, cond, successId, successPin, failedId, failedPin, stopAtNodeId);
+			emitConditionalFork(
+				ctx, cond, successId, successPin, failedId, failedPin, stopAtNodeId,
+				node.id, QStringLiteral("success"), QStringLiteral("failed"));
 			outContinue = false;
 			return true;
 		});
@@ -2155,6 +2220,15 @@ CompileResult CSharpComponentBackend::compile(
 	const Core::BlueprintDocument &doc,
 	const Core::TypeRegistry &types,
 	const Core::NodeCatalog &catalog) const
+{
+	return compile(doc, types, catalog, CompileOptions{});
+}
+
+CompileResult CSharpComponentBackend::compile(
+	const Core::BlueprintDocument &doc,
+	const Core::TypeRegistry &types,
+	const Core::NodeCatalog &catalog,
+	const CompileOptions &options) const
 {
 	CompileResult res;
 	res.fileName = QStringLiteral("%1.cs").arg(doc.className);
@@ -2635,9 +2709,17 @@ CompileResult CSharpComponentBackend::compile(
 					extraUsings, seenUsings,
 					helperMethods, emittedHelperKeys,
 					timerTickBlocks, emittedTimerTickKeys,
-					shutdownBlocks, emittedShutdownKeys);
+					shutdownBlocks, emittedShutdownKeys,
+					options);
 				session.setIndentLevel(classMemberIndent);
 				session.openBlock(QStringLiteral("%1 void %2(%3)").arg(access, methodName, params));
+
+				if (options.enableDebugInstrumentation)
+				{
+					session.addLine(QStringLiteral("_LgTrace(%1, 0UL, \"\", %2UL, \"\");")
+						.arg(escapeCSharpAttributeString(graph.id))
+						.arg(entry->id));
+				}
 
 				const auto pins = doc.resolveNodePins(*entry, catalog, &graph);
 				const QString outExec = firstExecOutPinId(pins);
@@ -2674,7 +2756,8 @@ CompileResult CSharpComponentBackend::compile(
 			extraUsings, seenUsings,
 			helperMethods, emittedHelperKeys,
 			timerTickBlocks, emittedTimerTickKeys,
-			shutdownBlocks, emittedShutdownKeys);
+			shutdownBlocks, emittedShutdownKeys,
+			options);
 		session.setIndentLevel(classMemberIndent);
 		session.openBlock(QStringLiteral("%1 %2 %3(%4)").arg(access, retType, graph.name, paramDecls.join(QStringLiteral(", "))));
 
@@ -2715,6 +2798,12 @@ CompileResult CSharpComponentBackend::compile(
 			}
 			else if (graph.outputs.size() == 1)
 			{
+				if (options.enableDebugInstrumentation && entryNode)
+				{
+					session.addLine(QStringLiteral("_LgTrace(%1, 0UL, \"\", %2UL, \"\");")
+						.arg(escapeCSharpAttributeString(graph.id))
+						.arg(entryNode->id));
+				}
 				const QString expr = session.resolveInput(returnNode->id, graph.outputs[0].id);
 				session.addLine(QStringLiteral("return %1;").arg(expr));
 			}
@@ -2723,6 +2812,12 @@ CompileResult CSharpComponentBackend::compile(
 		{
 			if (entryNode)
 			{
+				if (options.enableDebugInstrumentation)
+				{
+					session.addLine(QStringLiteral("_LgTrace(%1, 0UL, \"\", %2UL, \"\");")
+						.arg(escapeCSharpAttributeString(graph.id))
+						.arg(entryNode->id));
+				}
 				const auto pins = doc.resolveNodePins(*entryNode, catalog, &graph);
 				const QString outExec = firstExecOutPinId(pins);
 				session.emitFromExecPin(entryNode->id, outExec);
@@ -2798,6 +2893,316 @@ CompileResult CSharpComponentBackend::compile(
 		}
 		unbindMethod << (memberIndent + QStringLiteral("}"));
 		methodBlocks.push_back(unbindMethod);
+	}
+
+	if (options.enableDebugInstrumentation)
+	{
+		for (const QString &ns : {
+				 QStringLiteral("System.Collections.Generic"),
+				 QStringLiteral("System.IO"),
+				 QStringLiteral("System.Net"),
+				 QStringLiteral("System.Net.Sockets"),
+				 QStringLiteral("System.Text")})
+		{
+			if (!seenUsings.contains(ns))
+			{
+				seenUsings.insert(ns);
+				extraUsings << ns;
+			}
+		}
+
+		if (shutdownMethodIdx >= 0)
+		{
+			QStringList &sdBlock = methodBlocks[static_cast<size_t>(shutdownMethodIdx)];
+			const int insertIdx = std::max(0, static_cast<int>(sdBlock.size()) - 1);
+			sdBlock.insert(insertIdx, methodBodyIndent + QStringLiteral("_LgDbgClose();"));
+		}
+		else
+		{
+			QStringList sd;
+			sd << (memberIndent + QStringLiteral("private void Shutdown()"))
+			   << (memberIndent + QStringLiteral("{"))
+			   << (methodBodyIndent + QStringLiteral("_LgDbgClose();"))
+			   << (memberIndent + QStringLiteral("}"));
+			methodBlocks.push_back(std::move(sd));
+		}
+
+		auto addDbgField = [&](const QString &key, const QString &decl) {
+			if (!emittedFieldKeys.contains(key))
+			{
+				emittedFieldKeys.insert(key);
+				extraFields.emplace_back(key, decl);
+			}
+		};
+		const quint16 dbgPort = (options.debugPort == 0) ? 47891 : options.debugPort;
+		addDbgField(QStringLiteral("_LG_DBG_PORT"), QStringLiteral("private const int _LG_DBG_PORT = %1;").arg(dbgPort));
+		addDbgField(QStringLiteral("_lgDbgRetryAtMs"), QStringLiteral("private static long _lgDbgRetryAtMs = 0;"));
+		addDbgField(QStringLiteral("_lgDbgClient"), QStringLiteral("private TcpClient _lgDbgClient = null;"));
+		addDbgField(QStringLiteral("_lgDbgStream"), QStringLiteral("private NetworkStream _lgDbgStream = null;"));
+		addDbgField(QStringLiteral("_lgDbgBreakpoints"), QStringLiteral("private readonly HashSet<string> _lgDbgBreakpoints = new HashSet<string>();"));
+		addDbgField(QStringLiteral("_lgDbgLastSent"), QStringLiteral("private readonly Dictionary<string, long> _lgDbgLastSent = new Dictionary<string, long>();"));
+		addDbgField(QStringLiteral("_lgDbgRxBuf"), QStringLiteral("private readonly StringBuilder _lgDbgRxBuf = new StringBuilder();"));
+		addDbgField(QStringLiteral("_lgDbgRxChunk"), QStringLiteral("private readonly byte[] _lgDbgRxChunk = new byte[512];"));
+		addDbgField(QStringLiteral("_lgDbgStepping"), QStringLiteral("private bool _lgDbgStepping = false;"));
+
+		const QString escapedClass = escapeCSharpAttributeString(doc.className);
+		QStringList dbgHelpers = {
+			QStringLiteral("private static string _LgDbgEsc(string s)"),
+			QStringLiteral("{"),
+			QStringLiteral("\tif (string.IsNullOrEmpty(s))"),
+			QStringLiteral("\t\treturn \"\";"),
+			QStringLiteral("\treturn s.Replace(\"\\\\\", \"\\\\\\\\\").Replace(\"\\\"\", \"\\\\\\\"\").Replace(\"\\r\", \"\\\\r\").Replace(\"\\n\", \"\\\\n\").Replace(\"\\t\", \"\\\\t\");"),
+			QStringLiteral("}"),
+			QString(),
+			QStringLiteral("private static string _LgDbgFmt(object val)"),
+			QStringLiteral("{"),
+			QStringLiteral("\tif (val == null)"),
+			QStringLiteral("\t\treturn \"null\";"),
+			QStringLiteral("\tif (val is Node n)"),
+			QStringLiteral("\t{"),
+			QStringLiteral("\t\tif (n.IsDeleted)"),
+			QStringLiteral("\t\t\treturn \"<Deleted Node>\";"),
+			QStringLiteral("\t\treturn string.IsNullOrEmpty(n.Name) ? (\"Node#\" + n.ID) : (n.Name + \"#\" + n.ID);"),
+			QStringLiteral("\t}"),
+			QStringLiteral("\tif (val is Component c)"),
+			QStringLiteral("\t{"),
+			QStringLiteral("\t\tif (c.node == null || c.node.IsDeleted)"),
+			QStringLiteral("\t\t\treturn \"<Invalid Component>\";"),
+			QStringLiteral("\t\treturn c.GetType().Name + \"@\" + (string.IsNullOrEmpty(c.node.Name) ? c.node.ID.ToString() : c.node.Name);"),
+			QStringLiteral("\t}"),
+			QStringLiteral("\tif (val is string str)"),
+			QStringLiteral("\t{"),
+			QStringLiteral("\t\tif (str.Length > 60)"),
+			QStringLiteral("\t\t\tstr = str.Substring(0, 57) + \"...\";"),
+			QStringLiteral("\t\treturn \"\\\"\" + str + \"\\\"\";"),
+			QStringLiteral("\t}"),
+			QStringLiteral("\tif (val is System.Collections.ICollection col)"),
+			QStringLiteral("\t\treturn \"[\" + col.Count + \" items]\";"),
+			QStringLiteral("\tstring txt = System.Convert.ToString(val, System.Globalization.CultureInfo.InvariantCulture) ?? \"null\";"),
+			QStringLiteral("\tif (txt.Length > 64)"),
+			QStringLiteral("\t\ttxt = txt.Substring(0, 61) + \"...\";"),
+			QStringLiteral("\treturn txt;"),
+			QStringLiteral("}"),
+			QString(),
+			QStringLiteral("private string _LgDbgVarsJson()"),
+			QStringLiteral("{")
+		};
+		if (doc.variables.empty())
+		{
+			dbgHelpers << QStringLiteral("\treturn string.Empty;");
+		}
+		else
+		{
+			dbgHelpers << QStringLiteral("\tStringBuilder sb = new StringBuilder();");
+			for (size_t vi = 0; vi < doc.variables.size(); ++vi)
+			{
+				const QString &vname = doc.variables[vi].name;
+				if (vi > 0)
+					dbgHelpers << QStringLiteral("\tsb.Append(',');");
+				dbgHelpers << QStringLiteral("\tsb.Append(%1).Append(':').Append('\"').Append(_LgDbgEsc(_LgDbgFmt(%2))).Append('\"');")
+					.arg(escapeCSharpAttributeString(QStringLiteral("\"%1\"").arg(vname)), vname);
+			}
+			dbgHelpers << QStringLiteral("\treturn sb.ToString();");
+		}
+		dbgHelpers << QStringLiteral("}")
+				   << QString()
+				   << QStringLiteral("private long _LgDbgInstanceId()")
+				   << QStringLiteral("{")
+				   << QStringLiteral("\treturn (node != null && !node.IsDeleted) ? (long)node.ID : (long)GetHashCode();")
+				   << QStringLiteral("}")
+				   << QString()
+				   << QStringLiteral("private string _LgDbgNodeName()")
+				   << QStringLiteral("{")
+				   << QStringLiteral("\treturn (node != null && !node.IsDeleted && !string.IsNullOrEmpty(node.Name)) ? node.Name : \"<Node>\";")
+				   << QStringLiteral("}")
+				   << QString()
+				   << QStringLiteral("private bool _LgDbgEnsureConnected()")
+				   << QStringLiteral("{")
+				   << QStringLiteral("\tif (_lgDbgStream != null && _lgDbgClient != null && _lgDbgClient.Connected)")
+				   << QStringLiteral("\t\treturn true;")
+				   << QStringLiteral("\tlong now = Environment.TickCount64;")
+				   << QStringLiteral("\tif (now < _lgDbgRetryAtMs)")
+				   << QStringLiteral("\t\treturn false;")
+				   << QStringLiteral("\tTcpClient client = null;")
+				   << QStringLiteral("\ttry")
+				   << QStringLiteral("\t{")
+				   << QStringLiteral("\t\tclient = new TcpClient();")
+				   << QStringLiteral("\t\tclient.NoDelay = true;")
+				   << QStringLiteral("\t\tif (!client.ConnectAsync(IPAddress.Loopback, _LG_DBG_PORT).Wait(60) || !client.Connected)")
+				   << QStringLiteral("\t\t{")
+				   << QStringLiteral("\t\t\ttry { client.Close(); } catch { }")
+				   << QStringLiteral("\t\t\t_lgDbgRetryAtMs = now + 2500;")
+				   << QStringLiteral("\t\t\treturn false;")
+				   << QStringLiteral("\t\t}")
+				   << QStringLiteral("\t\t_lgDbgClient = client;")
+				   << QStringLiteral("\t\t_lgDbgStream = client.GetStream();")
+				   << QStringLiteral("\t\t_lgDbgRxBuf.Clear();")
+				   << QStringLiteral("\t\tif (Engine.BackgroundUpdate == Engine.BACKGROUND_UPDATE.BACKGROUND_UPDATE_DISABLED)")
+				   << QStringLiteral("\t\t\tEngine.BackgroundUpdate = Engine.BACKGROUND_UPDATE.BACKGROUND_UPDATE_RENDER_NON_MINIMIZED;")
+				   << QStringLiteral("\t\t_LgDbgSendLine(\"{\\\"t\\\":\\\"hello\\\",\\\"c\\\":\" + %1 + \",\\\"i\\\":\" + _LgDbgInstanceId() + \",\\\"n\\\":\\\"\" + _LgDbgEsc(_LgDbgNodeName()) + \"\\\"}\");").arg(escapeCSharpAttributeString(escapedClass))
+				   << QStringLiteral("\t\tbool dummy = false;")
+				   << QStringLiteral("\t\t_LgDbgReadLines(true, 25, ref dummy);")
+				   << QStringLiteral("\t\treturn _lgDbgStream != null;")
+				   << QStringLiteral("\t}")
+				   << QStringLiteral("\tcatch")
+				   << QStringLiteral("\t{")
+				   << QStringLiteral("\t\ttry { client?.Close(); } catch { }")
+				   << QStringLiteral("\t\t_LgDbgClose();")
+				   << QStringLiteral("\t\t_lgDbgRetryAtMs = now + 2500;")
+				   << QStringLiteral("\t\treturn false;")
+				   << QStringLiteral("\t}")
+				   << QStringLiteral("}")
+				   << QString()
+				   << QStringLiteral("private void _LgDbgSendLine(string line)")
+				   << QStringLiteral("{")
+				   << QStringLiteral("\tif (_lgDbgStream == null || string.IsNullOrEmpty(line))")
+				   << QStringLiteral("\t\treturn;")
+				   << QStringLiteral("\ttry")
+				   << QStringLiteral("\t{")
+				   << QStringLiteral("\t\tbyte[] bytes = Encoding.UTF8.GetBytes(line + \"\\n\");")
+				   << QStringLiteral("\t\t_lgDbgStream.Write(bytes, 0, bytes.Length);")
+				   << QStringLiteral("\t}")
+				   << QStringLiteral("\tcatch")
+				   << QStringLiteral("\t{")
+				   << QStringLiteral("\t\t_LgDbgClose();")
+				   << QStringLiteral("\t\t_lgDbgRetryAtMs = Environment.TickCount64 + 2500;")
+				   << QStringLiteral("\t}")
+				   << QStringLiteral("}")
+				   << QString()
+				   << QStringLiteral("private void _LgDbgHandleCmd(string cmd, ref bool resumeNow)")
+				   << QStringLiteral("{")
+				   << QStringLiteral("\tif (string.IsNullOrEmpty(cmd))")
+				   << QStringLiteral("\t\treturn;")
+				   << QStringLiteral("\tif (cmd == \"CONTINUE\")")
+				   << QStringLiteral("\t{")
+				   << QStringLiteral("\t\t_lgDbgStepping = false;")
+				   << QStringLiteral("\t\tresumeNow = true;")
+				   << QStringLiteral("\t}")
+				   << QStringLiteral("\telse if (cmd == \"STEP\")")
+				   << QStringLiteral("\t{")
+				   << QStringLiteral("\t\t_lgDbgStepping = true;")
+				   << QStringLiteral("\t\tresumeNow = true;")
+				   << QStringLiteral("\t}")
+				   << QStringLiteral("\telse if (cmd == \"BPS\" || cmd.StartsWith(\"BPS \", StringComparison.Ordinal))")
+				   << QStringLiteral("\t{")
+				   << QStringLiteral("\t\t_lgDbgBreakpoints.Clear();")
+				   << QStringLiteral("\t\tstring list = cmd.Length > 4 ? cmd.Substring(4) : string.Empty;")
+				   << QStringLiteral("\t\tstring[] parts = list.Split(',');")
+				   << QStringLiteral("\t\tfor (int i = 0; i < parts.Length; i++)")
+				   << QStringLiteral("\t\t{")
+				   << QStringLiteral("\t\t\tstring k = parts[i].Trim();")
+				   << QStringLiteral("\t\t\tif (k.Length > 0)")
+				   << QStringLiteral("\t\t\t\t_lgDbgBreakpoints.Add(k);")
+				   << QStringLiteral("\t\t}")
+				   << QStringLiteral("\t}")
+				   << QStringLiteral("}")
+				   << QString()
+				   << QStringLiteral("private bool _LgDbgReadLines(bool blocking, int timeoutMs, ref bool resumeNow)")
+				   << QStringLiteral("{")
+				   << QStringLiteral("\tif (_lgDbgStream == null)")
+				   << QStringLiteral("\t\treturn false;")
+				   << QStringLiteral("\ttry")
+				   << QStringLiteral("\t{")
+				   << QStringLiteral("\t\tbool first = true;")
+				   << QStringLiteral("\t\twhile (_lgDbgStream != null)")
+				   << QStringLiteral("\t\t{")
+				   << QStringLiteral("\t\t\tif (!blocking || !first)")
+				   << QStringLiteral("\t\t\t{")
+				   << QStringLiteral("\t\t\t\tif (!_lgDbgStream.DataAvailable)")
+				   << QStringLiteral("\t\t\t\t\tbreak;")
+				   << QStringLiteral("\t\t\t}")
+				   << QStringLiteral("\t\t\t_lgDbgStream.ReadTimeout = blocking ? timeoutMs : 1;")
+				   << QStringLiteral("\t\t\tint n = _lgDbgStream.Read(_lgDbgRxChunk, 0, _lgDbgRxChunk.Length);")
+				   << QStringLiteral("\t\t\tfirst = false;")
+				   << QStringLiteral("\t\t\tif (n <= 0)")
+				   << QStringLiteral("\t\t\t{")
+				   << QStringLiteral("\t\t\t\t_LgDbgClose();")
+				   << QStringLiteral("\t\t\t\tresumeNow = true;")
+				   << QStringLiteral("\t\t\t\treturn false;")
+				   << QStringLiteral("\t\t\t}")
+				   << QStringLiteral("\t\t\t_lgDbgRxBuf.Append(Encoding.UTF8.GetString(_lgDbgRxChunk, 0, n));")
+				   << QStringLiteral("\t\t\twhile (true)")
+				   << QStringLiteral("\t\t\t{")
+				   << QStringLiteral("\t\t\t\tstring acc = _lgDbgRxBuf.ToString();")
+				   << QStringLiteral("\t\t\t\tint nl = acc.IndexOf('\\n');")
+				   << QStringLiteral("\t\t\t\tif (nl < 0)")
+				   << QStringLiteral("\t\t\t\t\tbreak;")
+				   << QStringLiteral("\t\t\t\tstring line = acc.Substring(0, nl).TrimEnd('\\r');")
+				   << QStringLiteral("\t\t\t\t_lgDbgRxBuf.Remove(0, nl + 1);")
+				   << QStringLiteral("\t\t\t\t_LgDbgHandleCmd(line, ref resumeNow);")
+				   << QStringLiteral("\t\t\t}")
+				   << QStringLiteral("\t\t}")
+				   << QStringLiteral("\t\treturn true;")
+				   << QStringLiteral("\t}")
+				   << QStringLiteral("\tcatch (IOException)")
+				   << QStringLiteral("\t{")
+				   << QStringLiteral("\t\treturn true;")
+				   << QStringLiteral("\t}")
+				   << QStringLiteral("\tcatch")
+				   << QStringLiteral("\t{")
+				   << QStringLiteral("\t\t_LgDbgClose();")
+				   << QStringLiteral("\t\tresumeNow = true;")
+				   << QStringLiteral("\t\treturn false;")
+				   << QStringLiteral("\t}")
+				   << QStringLiteral("}")
+				   << QString()
+				   << QStringLiteral("private void _LgTraceWire(string graphId, ulong fromNode, string fromPin, ulong toNode, string toPin)")
+				   << QStringLiteral("{")
+				   << QStringLiteral("\tif (!_LgDbgEnsureConnected())")
+				   << QStringLiteral("\t\treturn;")
+				   << QStringLiteral("\tlong now = Environment.TickCount64;")
+				   << QStringLiteral("\tstring key = graphId + \":\" + fromNode + \":\" + fromPin + \"->\" + toNode + \":\" + toPin;")
+				   << QStringLiteral("\tif (_lgDbgLastSent.TryGetValue(key, out long prev) && (now - prev) < 50)")
+				   << QStringLiteral("\t\treturn;")
+				   << QStringLiteral("\t_lgDbgLastSent[key] = now;")
+				   << QStringLiteral("\t_LgDbgSendLine(\"{\\\"t\\\":\\\"exec\\\",\\\"c\\\":\" + %1 + \",\\\"i\\\":\" + _LgDbgInstanceId() + \",\\\"g\\\":\\\"\" + _LgDbgEsc(graphId) + \"\\\",\\\"fn\\\":\" + fromNode + \",\\\"fp\\\":\\\"\" + _LgDbgEsc(fromPin) + \"\\\",\\\"tn\\\":\" + toNode + \",\\\"tp\\\":\\\"\" + _LgDbgEsc(toPin) + \"\\\"}\");").arg(escapeCSharpAttributeString(escapedClass))
+				   << QStringLiteral("}")
+				   << QString()
+				   << QStringLiteral("private void _LgTrace(string graphId, ulong fromNode, string fromPin, ulong toNode, string toPin)")
+				   << QStringLiteral("{")
+				   << QStringLiteral("\tif (!_LgDbgEnsureConnected())")
+				   << QStringLiteral("\t\treturn;")
+				   << QStringLiteral("\tbool dummy = false;")
+				   << QStringLiteral("\t_LgDbgReadLines(false, 0, ref dummy);")
+				   << QStringLiteral("\tbool shouldPause = _lgDbgStepping || _lgDbgBreakpoints.Contains(graphId + \":\" + toNode);")
+				   << QStringLiteral("\tlong now = Environment.TickCount64;")
+				   << QStringLiteral("\tstring key = graphId + \":\" + fromNode + \":\" + fromPin + \"->\" + toNode + \":\" + toPin;")
+				   << QStringLiteral("\tif (shouldPause || !_lgDbgLastSent.TryGetValue(key, out long prev) || (now - prev) >= 50)")
+				   << QStringLiteral("\t{")
+				   << QStringLiteral("\t\t_lgDbgLastSent[key] = now;")
+				   << QStringLiteral("\t\t_LgDbgSendLine(\"{\\\"t\\\":\\\"exec\\\",\\\"c\\\":\" + %1 + \",\\\"i\\\":\" + _LgDbgInstanceId() + \",\\\"g\\\":\\\"\" + _LgDbgEsc(graphId) + \"\\\",\\\"fn\\\":\" + fromNode + \",\\\"fp\\\":\\\"\" + _LgDbgEsc(fromPin) + \"\\\",\\\"tn\\\":\" + toNode + \",\\\"tp\\\":\\\"\" + _LgDbgEsc(toPin) + \"\\\"}\");").arg(escapeCSharpAttributeString(escapedClass))
+				   << QStringLiteral("\t}")
+				   << QStringLiteral("\tif (shouldPause)")
+				   << QStringLiteral("\t{")
+				   << QStringLiteral("\t\t_lgDbgStepping = false;")
+				   << QStringLiteral("\t\t_LgDbgSendLine(\"{\\\"t\\\":\\\"paused\\\",\\\"c\\\":\" + %1 + \",\\\"i\\\":\" + _LgDbgInstanceId() + \",\\\"n\\\":\\\"\" + _LgDbgEsc(_LgDbgNodeName()) + \"\\\",\\\"g\\\":\\\"\" + _LgDbgEsc(graphId) + \"\\\",\\\"id\\\":\" + toNode + \",\\\"vars\\\":{\" + _LgDbgVarsJson() + \"}}\");").arg(escapeCSharpAttributeString(escapedClass))
+				   << QStringLiteral("\t\tbool resumeNow = false;")
+				   << QStringLiteral("\t\twhile (!resumeNow && _lgDbgStream != null)")
+				   << QStringLiteral("\t\t\t_LgDbgReadLines(true, 200, ref resumeNow);")
+				   << QStringLiteral("\t}")
+				   << QStringLiteral("}")
+				   << QString()
+				   << QStringLiteral("private void _LgDbgClose()")
+				   << QStringLiteral("{")
+				   << QStringLiteral("\tif (_lgDbgStream != null)")
+				   << QStringLiteral("\t{")
+				   << QStringLiteral("\t\ttry")
+				   << QStringLiteral("\t\t{")
+				   << QStringLiteral("\t\t\tbyte[] bye = Encoding.UTF8.GetBytes(\"{\\\"t\\\":\\\"bye\\\",\\\"c\\\":\" + %1 + \",\\\"i\\\":\" + _LgDbgInstanceId() + \"}\\n\");").arg(escapeCSharpAttributeString(escapedClass))
+				   << QStringLiteral("\t\t\t_lgDbgStream.Write(bye, 0, bye.Length);")
+				   << QStringLiteral("\t\t\t_lgDbgStream.Flush();")
+				   << QStringLiteral("\t\t}")
+				   << QStringLiteral("\t\tcatch { }")
+				   << QStringLiteral("\t}")
+				   << QStringLiteral("\ttry { _lgDbgStream?.Dispose(); } catch { }")
+				   << QStringLiteral("\ttry { _lgDbgClient?.Dispose(); } catch { }")
+				   << QStringLiteral("\t_lgDbgStream = null;")
+				   << QStringLiteral("\t_lgDbgClient = null;")
+				   << QStringLiteral("\t_lgDbgStepping = false;")
+				   << QStringLiteral("\t_lgDbgRxBuf.Clear();")
+				   << QStringLiteral("}");
+
+		helperMethods.push_back(std::move(dbgHelpers));
 	}
 
 	for (const QStringList &hm : helperMethods)

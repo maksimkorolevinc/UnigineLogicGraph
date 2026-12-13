@@ -256,6 +256,8 @@ void BlueprintGraphModel::restoreUndoSnapshot(const UndoSnapshot &snapshot)
 
 	m_nodeSizes.clear();
 	m_validationStates.clear();
+	m_pausedGraphId.clear();
+	m_pausedNodeId = 0;
 	m_doc = snapshot.doc;
 	m_activeGraphId = m_doc.findGraph(snapshot.activeGraphId)
 		? snapshot.activeGraphId
@@ -269,6 +271,7 @@ void BlueprintGraphModel::restoreUndoSnapshot(const UndoSnapshot &snapshot)
 	Q_EMIT commentsChanged();
 	Q_EMIT activeGraphChanged(m_activeGraphId);
 	Q_EMIT documentMetaChanged();
+	Q_EMIT breakpointsChanged();
 }
 
 QtNodes::NodeId BlueprintGraphModel::newNodeId()
@@ -1823,6 +1826,10 @@ void BlueprintGraphModel::loadDocument(Core::BlueprintDocument doc)
 	m_nodeSizes.clear();
 	m_validationStates.clear();
 	m_lastDiagnostics.clear();
+	m_nodeTraceTimes.clear();
+	m_wireTraceTimes.clear();
+	m_pausedGraphId.clear();
+	m_pausedNodeId = 0;
 	m_doc = std::move(doc);
 	m_activeGraphId = m_doc.eventGraph().id;
 	Q_EMIT modelReset();
@@ -1831,6 +1838,213 @@ void BlueprintGraphModel::loadDocument(Core::BlueprintDocument doc)
 	Q_EMIT graphsChanged();
 	Q_EMIT activeGraphChanged(m_activeGraphId);
 	Q_EMIT documentMetaChanged();
+	Q_EMIT breakpointsChanged();
+}
+
+bool BlueprintGraphModel::canHaveBreakpoint(QtNodes::NodeId nodeId) const
+{
+	const Core::NodeInstance *node = activeGraph().findNode(toCoreId(nodeId));
+	if (!node)
+		return false;
+	if (node->descriptorId == QStringLiteral("core.func.entry"))
+		return true;
+	const auto pins = m_doc.resolveNodePins(*node, m_catalog, &activeGraph());
+	for (const Core::PinDescriptor &p : pins)
+	{
+		if (p.kind == Core::PinKind::Exec)
+			return true;
+	}
+	return false;
+}
+
+bool BlueprintGraphModel::hasBreakpoint(QtNodes::NodeId nodeId) const
+{
+	const Core::NodeInstance *node = activeGraph().findNode(toCoreId(nodeId));
+	return node && node->properties.value(QStringLiteral("breakpoint")).toBool(false);
+}
+
+void BlueprintGraphModel::toggleBreakpoint(QtNodes::NodeId nodeId)
+{
+	if (!canHaveBreakpoint(nodeId))
+		return;
+	Core::NodeInstance *node = activeGraph().findNode(toCoreId(nodeId));
+	if (!node)
+		return;
+
+	ScopedUndoTransaction tx(this, QStringLiteral("Toggle Breakpoint"));
+	const bool next = !node->properties.value(QStringLiteral("breakpoint")).toBool(false);
+	if (next)
+		node->properties.insert(QStringLiteral("breakpoint"), true);
+	else
+		node->properties.remove(QStringLiteral("breakpoint"));
+	Q_EMIT nodeUpdated(nodeId);
+	Q_EMIT breakpointsChanged();
+}
+
+void BlueprintGraphModel::clearAllBreakpoints()
+{
+	bool anyFound = false;
+	for (const Core::FunctionGraph &g : m_doc.graphs)
+	{
+		for (const Core::NodeInstance &n : g.nodes)
+		{
+			if (n.properties.value(QStringLiteral("breakpoint")).toBool(false))
+			{
+				anyFound = true;
+				break;
+			}
+		}
+		if (anyFound)
+			break;
+	}
+	if (!anyFound)
+		return;
+
+	ScopedUndoTransaction tx(this, QStringLiteral("Clear Breakpoints"));
+	std::vector<QtNodes::NodeId> activeUpdated;
+	for (Core::FunctionGraph &g : m_doc.graphs)
+	{
+		for (Core::NodeInstance &n : g.nodes)
+		{
+			if (n.properties.contains(QStringLiteral("breakpoint")))
+			{
+				n.properties.remove(QStringLiteral("breakpoint"));
+				if (g.id == m_activeGraphId)
+					activeUpdated.push_back(toQtNodeId(n.id));
+			}
+		}
+	}
+	for (QtNodes::NodeId nid : activeUpdated)
+		Q_EMIT nodeUpdated(nid);
+	Q_EMIT breakpointsChanged();
+}
+
+QStringList BlueprintGraphModel::allBreakpointKeys() const
+{
+	QStringList keys;
+	for (const Core::FunctionGraph &g : m_doc.graphs)
+	{
+		for (const Core::NodeInstance &n : g.nodes)
+		{
+			if (n.properties.value(QStringLiteral("breakpoint")).toBool(false))
+				keys << QStringLiteral("%1:%2").arg(g.id).arg(n.id);
+		}
+	}
+	return keys;
+}
+
+void BlueprintGraphModel::recordExecutionTrace(
+	const QString &graphId,
+	quint64 fromNodeId,
+	const QString &fromPinId,
+	quint64 toNodeId,
+	const QString &toPinId)
+{
+	const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+	if (toNodeId != 0)
+		m_nodeTraceTimes.insert(QStringLiteral("%1:%2").arg(graphId).arg(toNodeId), nowMs);
+	if (fromNodeId != 0 && toNodeId != 0 && !fromPinId.isEmpty() && !toPinId.isEmpty())
+	{
+		const QString wireKey = QStringLiteral("%1:%2:%3->%4:%5")
+			.arg(graphId)
+			.arg(fromNodeId)
+			.arg(fromPinId)
+			.arg(toNodeId)
+			.arg(toPinId);
+		m_wireTraceTimes.insert(wireKey, nowMs);
+	}
+}
+
+void BlueprintGraphModel::setPausedNode(const QString &graphId, quint64 nodeId)
+{
+	m_pausedGraphId = graphId;
+	m_pausedNodeId = nodeId;
+	if (!graphId.isEmpty() && nodeId != 0)
+		m_nodeTraceTimes.insert(QStringLiteral("%1:%2").arg(graphId).arg(nodeId), QDateTime::currentMSecsSinceEpoch());
+}
+
+void BlueprintGraphModel::clearDebugTraceState()
+{
+	m_nodeTraceTimes.clear();
+	m_wireTraceTimes.clear();
+	m_pausedGraphId.clear();
+	m_pausedNodeId = 0;
+}
+
+double BlueprintGraphModel::nodeTraceHeat(QtNodes::NodeId nodeId) const
+{
+	const quint64 cid = toCoreId(nodeId);
+	if (m_pausedNodeId != 0 && m_pausedNodeId == cid && m_pausedGraphId == m_activeGraphId)
+		return 1.0;
+
+	const QString key = QStringLiteral("%1:%2").arg(m_activeGraphId).arg(cid);
+	const auto it = m_nodeTraceTimes.constFind(key);
+	if (it == m_nodeTraceTimes.constEnd())
+		return 0.0;
+
+	constexpr double kFadeMs = 900.0;
+	const qint64 elapsed = QDateTime::currentMSecsSinceEpoch() - it.value();
+	if (elapsed < 0)
+		return 1.0;
+	if (elapsed >= static_cast<qint64>(kFadeMs))
+		return 0.0;
+	return 1.0 - (static_cast<double>(elapsed) / kFadeMs);
+}
+
+double BlueprintGraphModel::connectionTraceHeat(QtNodes::ConnectionId const &cid) const
+{
+	if (m_wireTraceTimes.isEmpty())
+		return 0.0;
+
+	const auto outPin = pinDescriptor(cid.outNodeId, QtNodes::PortType::Out, cid.outPortIndex);
+	const auto inPin = pinDescriptor(cid.inNodeId, QtNodes::PortType::In, cid.inPortIndex);
+	if (!outPin || !inPin)
+		return 0.0;
+
+	const QString wireKey = QStringLiteral("%1:%2:%3->%4:%5")
+		.arg(m_activeGraphId)
+		.arg(toCoreId(cid.outNodeId))
+		.arg(outPin->id)
+		.arg(toCoreId(cid.inNodeId))
+		.arg(inPin->id);
+	const auto it = m_wireTraceTimes.constFind(wireKey);
+	if (it == m_wireTraceTimes.constEnd())
+		return 0.0;
+
+	constexpr double kFadeMs = 900.0;
+	const qint64 elapsed = QDateTime::currentMSecsSinceEpoch() - it.value();
+	if (elapsed < 0)
+		return 1.0;
+	if (elapsed >= static_cast<qint64>(kFadeMs))
+		return 0.0;
+	return 1.0 - (static_cast<double>(elapsed) / kFadeMs);
+}
+
+bool BlueprintGraphModel::isNodePaused(QtNodes::NodeId nodeId) const
+{
+	return m_pausedNodeId != 0 && m_pausedNodeId == toCoreId(nodeId) && m_pausedGraphId == m_activeGraphId;
+}
+
+bool BlueprintGraphModel::pruneExpiredTraceGlow()
+{
+	const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+	constexpr qint64 kExpireMs = 950;
+
+	for (auto it = m_nodeTraceTimes.begin(); it != m_nodeTraceTimes.end();)
+	{
+		if (nowMs - it.value() >= kExpireMs)
+			it = m_nodeTraceTimes.erase(it);
+		else
+			++it;
+	}
+	for (auto it = m_wireTraceTimes.begin(); it != m_wireTraceTimes.end();)
+	{
+		if (nowMs - it.value() >= kExpireMs)
+			it = m_wireTraceTimes.erase(it);
+		else
+			++it;
+	}
+	return !m_nodeTraceTimes.isEmpty() || !m_wireTraceTimes.isEmpty() || m_pausedNodeId != 0;
 }
 
 Core::PasteResult BlueprintGraphModel::pasteClipboardPayload(

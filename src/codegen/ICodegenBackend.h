@@ -35,6 +35,12 @@ struct CompileResult
 	std::vector<CompileDiagnostic> diagnostics;
 };
 
+struct CompileOptions
+{
+	bool enableDebugInstrumentation = false;
+	quint16 debugPort = 47891;
+};
+
 class ICodegenBackend
 {
 public:

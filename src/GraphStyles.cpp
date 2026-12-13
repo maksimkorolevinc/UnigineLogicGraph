@@ -96,6 +96,35 @@ QToolButton#LogicGraphCompileButton:hover {
 QToolButton#LogicGraphCompileButton:pressed {
 	background-color: #3a6d87;
 }
+QToolButton#LogicGraphDebugButton:checked {
+	background-color: #7b4426;
+	color: #f7e6d4;
+	border: 1px solid #b66434;
+	border-radius: 2px;
+	font-weight: 600;
+}
+QToolButton#LogicGraphContinueButton {
+	background-color: #3a683e;
+	color: #eef7ee;
+	border: 1px solid #528f58;
+	border-radius: 2px;
+	padding: 2px 8px;
+	font-weight: 600;
+}
+QToolButton#LogicGraphContinueButton:hover {
+	background-color: #467d4b;
+}
+QToolButton#LogicGraphStepButton {
+	background-color: #6f5728;
+	color: #f9eed9;
+	border: 1px solid #9b7a38;
+	border-radius: 2px;
+	padding: 2px 8px;
+	font-weight: 600;
+}
+QToolButton#LogicGraphStepButton:hover {
+	background-color: #846830;
+}
 QTabBar#LogicGraphTabs {
 	background-color: #353639;
 	border-bottom: 1px solid #292a2b;
