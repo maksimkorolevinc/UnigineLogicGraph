@@ -12,8 +12,8 @@
 #include <QMimeData>
 #include <QPainter>
 #include <QPixmap>
-#include <QPushButton>
 #include <QSet>
+#include <QToolButton>
 #include <QUrl>
 #include <QVBoxLayout>
 
@@ -176,15 +176,22 @@ NodePaletteWidget::NodePaletteWidget(
 	m_scriptSearchBox = new QLineEdit(scriptsTab);
 	m_scriptSearchBox->setPlaceholderText(QStringLiteral("Filter .cs scripts..."));
 	m_scriptSearchBox->setClearButtonEnabled(true);
+	m_scriptSearchBox->setMinimumWidth(60);
 
-	auto *refreshBtn = new QPushButton(QStringLiteral("Refresh"), scriptsTab);
-	refreshBtn->setFixedHeight(24);
-	connect(refreshBtn, &QPushButton::clicked, this, &NodePaletteWidget::refreshProjectScripts);
+	auto *refreshBtn = new QToolButton(scriptsTab);
+	refreshBtn->setText(QStringLiteral("Refresh"));
+	refreshBtn->setAutoRaise(true);
+	refreshBtn->setProperty("lgCompact", true);
+	refreshBtn->setFixedHeight(22);
+	connect(refreshBtn, &QToolButton::clicked, this, &NodePaletteWidget::refreshProjectScripts);
 
-	auto *indexBtn = new QPushButton(QStringLiteral("Index C#"), scriptsTab);
+	auto *indexBtn = new QToolButton(scriptsTab);
+	indexBtn->setText(QStringLiteral("Index C#"));
 	indexBtn->setToolTip(QStringLiteral("Index compiled C# project components into Blueprint nodes"));
-	indexBtn->setFixedHeight(24);
-	connect(indexBtn, &QPushButton::clicked, this, &NodePaletteWidget::indexProjectRequested);
+	indexBtn->setAutoRaise(true);
+	indexBtn->setProperty("lgCompact", true);
+	indexBtn->setFixedHeight(22);
+	connect(indexBtn, &QToolButton::clicked, this, &NodePaletteWidget::indexProjectRequested);
 
 	scriptTopRow->addWidget(m_scriptSearchBox, 1);
 	scriptTopRow->addWidget(refreshBtn);

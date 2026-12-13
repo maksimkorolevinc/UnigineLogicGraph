@@ -12,9 +12,9 @@ void applyUnigineDarkGraphStyle()
 	QtNodes::GraphicsViewStyle::setStyle(QStringLiteral(R"(
 {
   "GraphicsViewStyle": {
-    "BackgroundColor": [26, 28, 34],
-    "FineGridColor": [36, 39, 46],
-    "CoarseGridColor": [18, 20, 24]
+    "BackgroundColor": [38, 39, 41],
+    "FineGridColor": [46, 47, 50],
+    "CoarseGridColor": [56, 58, 61]
   }
 }
 )"));
@@ -22,26 +22,26 @@ void applyUnigineDarkGraphStyle()
 	QtNodes::NodeStyle::setNodeStyle(QStringLiteral(R"(
 {
   "NodeStyle": {
-    "NormalBoundaryColor": [74, 82, 96],
-    "SelectedBoundaryColor": [78, 168, 255],
-    "GradientColor0": [54, 59, 70],
-    "GradientColor1": [44, 48, 56],
-    "GradientColor2": [37, 40, 47],
-    "GradientColor3": [33, 36, 42],
-    "ShadowColor": [12, 13, 16],
+    "NormalBoundaryColor": [30, 31, 33],
+    "SelectedBoundaryColor": [240, 155, 44],
+    "GradientColor0": [56, 57, 60],
+    "GradientColor1": [50, 51, 54],
+    "GradientColor2": [46, 47, 50],
+    "GradientColor3": [43, 44, 47],
+    "ShadowColor": [10, 10, 12],
     "ShadowEnabled": true,
     "PaintedShadowEnabled": true,
-    "FontColor": [238, 241, 246],
-    "FontColorFaded": [142, 150, 164],
-    "ConnectionPointColor": [172, 182, 198],
-    "FilledConnectionPointColor": [82, 196, 255],
-    "ErrorColor": [232, 76, 76],
-    "WarningColor": [242, 184, 58],
-    "ToolTipIconColor": [238, 241, 246],
-    "PenWidth": 1.35,
-    "HoveredPenWidth": 2.1,
-    "ConnectionPointDiameter": 8.8,
-    "Opacity": 0.95
+    "FontColor": [232, 234, 237],
+    "FontColorFaded": [150, 154, 160],
+    "ConnectionPointColor": [176, 180, 186],
+    "FilledConnectionPointColor": [120, 176, 204],
+    "ErrorColor": [235, 86, 86],
+    "WarningColor": [235, 178, 56],
+    "ToolTipIconColor": [232, 234, 237],
+    "PenWidth": 1.2,
+    "HoveredPenWidth": 1.6,
+    "ConnectionPointDiameter": 8.4,
+    "Opacity": 0.97
   }
 }
 )"));
@@ -49,14 +49,14 @@ void applyUnigineDarkGraphStyle()
 	QtNodes::ConnectionStyle::setConnectionStyle(QStringLiteral(R"(
 {
   "ConnectionStyle": {
-    "ConstructionColor": [160, 168, 182],
-    "NormalColor": [88, 182, 245],
-    "SelectedColor": [255, 196, 76],
-    "SelectedHaloColor": [255, 152, 0],
-    "HoveredColor": [162, 224, 255],
-    "LineWidth": 2.6,
-    "ConstructionLineWidth": 2.0,
-    "PointDiameter": 9.0,
+    "ConstructionColor": [170, 174, 180],
+    "NormalColor": [120, 176, 204],
+    "SelectedColor": [245, 170, 52],
+    "SelectedHaloColor": [240, 155, 44],
+    "HoveredColor": [178, 214, 232],
+    "LineWidth": 2.2,
+    "ConstructionLineWidth": 1.8,
+    "PointDiameter": 8.4,
     "UseDataDefinedColors": true
   }
 }
@@ -67,129 +67,103 @@ QString logicGraphWindowStylesheet()
 {
 	return QStringLiteral(R"(
 QWidget#LogicGraphEditorWindow {
-	background-color: #1f2228;
-	color: #dce2ec;
+	background-color: #414245;
+	color: #e4e4e4;
 }
-QToolBar {
-	background-color: #262a32;
+QToolBar#LogicGraphToolBar {
+	background-color: #36373a;
 	border: none;
-	border-bottom: 1px solid #16181d;
-	spacing: 4px;
-	padding: 4px 6px;
+	border-bottom: 1px solid #292a2b;
+	spacing: 2px;
+	padding: 2px 4px;
 }
-QToolBar::separator {
-	background-color: #3a404c;
+QToolBar#LogicGraphToolBar::separator {
+	background-color: #515255;
 	width: 1px;
-	margin: 4px 6px;
+	margin: 3px 4px;
 }
-QToolButton {
-	background-color: #2f343e;
-	color: #dce2ec;
-	border: 1px solid #3c4350;
-	border-radius: 4px;
-	padding: 4px 9px;
-	font-size: 11px;
-	font-weight: 500;
+QToolButton#LogicGraphCompileButton {
+	background-color: #47809d;
+	color: #f2f2f2;
+	border: 1px solid #5592b2;
+	border-radius: 2px;
+	padding: 2px 9px;
+	font-weight: 600;
 }
-QToolButton:hover {
-	background-color: #3a4150;
-	border-color: #5492d6;
-	color: #ffffff;
+QToolButton#LogicGraphCompileButton:hover {
+	background-color: #5390af;
 }
-QToolButton:pressed {
-	background-color: #252932;
+QToolButton#LogicGraphCompileButton:pressed {
+	background-color: #3a6d87;
 }
-QToolButton:checked {
-	background-color: #2d5584;
-	border-color: #4d90df;
-	color: #ffffff;
+QTabBar#LogicGraphTabs {
+	background-color: #353639;
+	border-bottom: 1px solid #292a2b;
 }
-QSplitter::handle {
-	background-color: #16181d;
-}
-QSplitter::handle:hover {
-	background-color: #4d90df;
-}
-QTabWidget::pane {
+QTabBar#LogicGraphTabs::tab {
+	background-color: #353639;
+	color: #b4b7bc;
+	padding: 4px 12px;
 	border: none;
-	background-color: #22262d;
-}
-QTabBar::tab {
-	background-color: #1c1f25;
-	color: #9ba4b4;
-	padding: 6px 12px;
-	border: none;
+	border-right: 1px solid #292a2b;
 	border-bottom: 2px solid transparent;
+	font-size: 11px;
+}
+QTabBar#LogicGraphTabs::tab:selected {
+	background-color: #414245;
+	color: #e4e4e4;
+	font-weight: 600;
+	border-bottom: 2px solid #47809d;
+}
+QTabBar#LogicGraphTabs::tab:hover:!selected {
+	background-color: #3c3d40;
+	color: #e4e4e4;
+}
+QFrame#LogicGraphStatusBar {
+	background-color: #36373a;
+	border-top: 1px solid #292a2b;
+}
+QWidget#LogicGraphEditorWindow QSplitter::handle {
+	background-color: #292a2b;
+}
+QWidget#LogicGraphEditorWindow QSplitter::handle:hover {
+	background-color: #47809d;
+}
+QLabel[lgRole="sectionHeader"] {
+	background-color: #36373a;
+	color: #e4e4e4;
+	font-weight: 600;
+	font-size: 11px;
+	padding: 3px 6px;
+	border-bottom: 1px solid #292a2b;
+}
+QLabel[lgRole="panelHeader"] {
+	color: #e4e4e4;
+	font-weight: 600;
+	font-size: 11px;
+}
+QLabel[lgRole="muted"] {
+	color: #9a9da3;
+	font-size: 10px;
+}
+QLabel[lgRole="status"] {
+	color: #c2c5cc;
+	font-size: 11px;
+}
+QLabel[lgRole="zoom"] {
+	color: #e4e4e4;
 	font-size: 11px;
 	font-weight: 600;
 }
-QTabBar::tab:selected {
-	background-color: #22262d;
-	color: #eef2f8;
-	border-bottom: 2px solid #4d90df;
+QToolButton[lgCompact="true"] {
+	min-width: 0px;
+	min-height: 0px;
+	padding: 1px 4px;
 }
-QTabBar::tab:hover:!selected {
-	color: #d0d7e3;
-}
-QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {
-	background-color: #191c21;
-	color: #e4e9f2;
-	border: 1px solid #353b47;
-	border-radius: 4px;
-	padding: 3px 6px;
-	font-size: 11px;
-}
-QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {
-	border-color: #4d90df;
-}
-QScrollArea {
-	background-color: #22262d;
-	border: none;
-}
-QScrollArea > QWidget > QWidget {
-	background-color: #22262d;
-}
-QTreeWidget, QListWidget {
-	background-color: #1e2127;
-	color: #d6dce6;
-	border: 1px solid #2d323c;
-	border-radius: 4px;
-	outline: none;
-	font-size: 11px;
-}
-QTreeWidget::item, QListWidget::item {
-	padding: 3px 4px;
-	border-radius: 3px;
-}
-QTreeWidget::item:hover, QListWidget::item:hover {
-	background-color: #2c3340;
-}
-QTreeWidget::item:selected, QListWidget::item:selected {
-	background-color: #2d5584;
-	color: #ffffff;
-}
-QPushButton {
-	background-color: #2f3540;
-	color: #dce2ec;
-	border: 1px solid #3e4554;
-	border-radius: 4px;
-	padding: 3px 8px;
-	font-size: 11px;
-}
-QPushButton:hover {
-	background-color: #3c4454;
-	border-color: #5492d6;
-}
-QPushButton:pressed {
-	background-color: #242831;
-}
-QCheckBox {
-	color: #dce2ec;
-	font-size: 11px;
-}
-QFrame#LogicGraphStatusBar {
-	background-color: #23272f;
-	border-top: 1px solid #15171c;
+QToolButton[lgIconBtn="true"] {
+	min-width: 0px;
+	min-height: 0px;
+	padding: 0px;
 }
 )");
 }

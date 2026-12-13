@@ -1,6 +1,8 @@
 #include "DetailsPanel.h"
 #include "BlueprintGraphModel.h"
 
+#include <QAbstractButton>
+#include <QAbstractSpinBox>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
@@ -9,15 +11,20 @@
 #include <QJsonArray>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPaintEvent>
+#include <QPainter>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QSizePolicy>
 #include <QSpinBox>
+#include <QToolButton>
 #include <QUuid>
 #include <QVBoxLayout>
 
 #include <array>
 #include <cmath>
 #include <memory>
+#include <vector>
 
 namespace LogicGraph::Editor
 {
@@ -25,13 +32,91 @@ namespace LogicGraph::Editor
 namespace
 {
 
+class ColorSwatchButton final : public QAbstractButton
+{
+public:
+	explicit ColorSwatchButton(const QColor &color, QWidget *parent = nullptr)
+		: QAbstractButton(parent)
+		, m_color(color)
+	{
+		setFixedSize(16, 16);
+		setCheckable(true);
+		setCursor(Qt::PointingHandCursor);
+	}
+
+	QSize sizeHint() const override { return {16, 16}; }
+	QSize minimumSizeHint() const override { return {16, 16}; }
+
+protected:
+	void paintEvent(QPaintEvent *) override
+	{
+		QPainter p(this);
+		p.setRenderHint(QPainter::Antialiasing, false);
+
+		const QRect r = rect().adjusted(0, 0, -1, -1);
+		p.fillRect(r, m_color);
+
+		if (isChecked())
+		{
+			p.setPen(QPen(QColor(228, 228, 228), 1.0));
+			p.drawRect(r);
+			p.setPen(QPen(QColor(32, 33, 34), 1.0));
+			p.drawRect(r.adjusted(1, 1, -1, -1));
+		}
+		else if (underMouse())
+		{
+			p.setPen(QPen(QColor(190, 194, 200), 1.0));
+			p.drawRect(r);
+		}
+		else
+		{
+			p.setPen(QPen(QColor(32, 33, 34), 1.0));
+			p.drawRect(r);
+		}
+	}
+
+private:
+	QColor m_color;
+};
+
 QLabel *makeSectionHeader(const QString &text, QWidget *parent)
 {
 	auto *lbl = new QLabel(text, parent);
-	lbl->setStyleSheet(QStringLiteral(
-		"QLabel { color: #8fb4ea; font-weight: 700; font-size: 11px; "
-		"padding-top: 6px; padding-bottom: 2px; border-bottom: 1px solid #323844; }"));
+	lbl->setProperty("lgRole", QStringLiteral("sectionHeader"));
+	lbl->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
 	return lbl;
+}
+
+void configureCompactCombo(QComboBox *combo)
+{
+	if (!combo)
+		return;
+	combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+	combo->setMinimumContentsLength(6);
+	combo->setMinimumWidth(0);
+	combo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+}
+
+void configureCompactForm(QFormLayout *form)
+{
+	if (!form)
+		return;
+	form->setContentsMargins(0, 0, 0, 0);
+	form->setHorizontalSpacing(8);
+	form->setVerticalSpacing(5);
+	form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+	form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
+}
+
+QToolButton *makeIconToolButton(const QString &text, const QString &tooltip, int size, QWidget *parent)
+{
+	auto *btn = new QToolButton(parent);
+	btn->setText(text);
+	btn->setToolTip(tooltip);
+	btn->setAutoRaise(true);
+	btn->setProperty("lgIconBtn", true);
+	btn->setFixedSize(size, size);
+	return btn;
 }
 
 } // namespace
@@ -40,6 +125,9 @@ DetailsPanel::DetailsPanel(BlueprintGraphModel *model, QWidget *parent)
 	: QWidget(parent)
 	, m_model(model)
 {
+	setMinimumWidth(220);
+	setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
+
 	auto *root = new QVBoxLayout(this);
 	root->setContentsMargins(0, 0, 0, 0);
 	root->setSpacing(0);
@@ -47,6 +135,7 @@ DetailsPanel::DetailsPanel(BlueprintGraphModel *model, QWidget *parent)
 	m_scroll = new QScrollArea(this);
 	m_scroll->setWidgetResizable(true);
 	m_scroll->setFrameShape(QFrame::NoFrame);
+	m_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 	root->addWidget(m_scroll);
 
 	if (m_model)
@@ -75,6 +164,16 @@ DetailsPanel::DetailsPanel(BlueprintGraphModel *model, QWidget *parent)
 	}
 
 	rebuildUi();
+}
+
+QSize DetailsPanel::sizeHint() const
+{
+	return {260, 400};
+}
+
+QSize DetailsPanel::minimumSizeHint() const
+{
+	return {220, 120};
 }
 
 void DetailsPanel::inspectNode(QtNodes::NodeId nodeId)
@@ -196,6 +295,8 @@ QWidget *DetailsPanel::createValueEditor(
 	{
 		auto *sb = new QSpinBox();
 		sb->setRange(-10000000, 10000000);
+		sb->setMinimumWidth(0);
+		sb->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 		sb->setValue(initialValue.toInt(0));
 		connect(sb, qOverload<int>(&QSpinBox::valueChanged), this, [this, onChanged](int v) {
 			if (!m_model)
@@ -213,6 +314,8 @@ QWidget *DetailsPanel::createValueEditor(
 		dsb->setRange(-1e7, 1e7);
 		dsb->setDecimals(4);
 		dsb->setSingleStep(0.1);
+		dsb->setMinimumWidth(0);
+		dsb->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 		dsb->setValue(initialValue.toDouble(0.0));
 		connect(dsb, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this, onChanged](double v) {
 			if (!m_model)
@@ -227,6 +330,8 @@ QWidget *DetailsPanel::createValueEditor(
 	if (typeId == QStringLiteral("core.string"))
 	{
 		auto *le = new QLineEdit(initialValue.toString());
+		le->setMinimumWidth(0);
+		le->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 		connect(le, &QLineEdit::editingFinished, this, [this, le, onChanged]() {
 			if (!m_model)
 				return;
@@ -262,6 +367,8 @@ QWidget *DetailsPanel::createValueEditor(
 	if (vecCompCount > 0)
 	{
 		auto *container = new QWidget();
+		container->setMinimumWidth(0);
+		container->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 		auto *row = new QHBoxLayout(container);
 		row->setContentsMargins(0, 0, 0, 0);
 		row->setSpacing(3);
@@ -276,6 +383,9 @@ QWidget *DetailsPanel::createValueEditor(
 			dsb->setRange(-1e6, 1e6);
 			dsb->setDecimals(typeId.contains(QStringLiteral("ivec")) ? 0 : 2);
 			dsb->setSingleStep(0.1);
+			dsb->setButtonSymbols(QAbstractSpinBox::NoButtons);
+			dsb->setMinimumWidth(34);
+			dsb->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
 			dsb->setValue(i < initArr.size() ? initArr[i].toDouble(0.0) : 0.0);
 			(*boxes)[static_cast<size_t>(i)] = dsb;
 			row->addWidget(dsb, 1);
@@ -303,6 +413,7 @@ QWidget *DetailsPanel::createValueEditor(
 	{
 		auto *combo = new QComboBox();
 		combo->setEditable(true);
+		configureCompactCombo(combo);
 		combo->addItems({
 			QStringLiteral("SPACE"), QStringLiteral("W"), QStringLiteral("A"),
 			QStringLiteral("S"), QStringLiteral("D"), QStringLiteral("E"),
@@ -327,6 +438,8 @@ QWidget *DetailsPanel::createValueEditor(
 	if (td && td->valueEditorKind == QStringLiteral("enum"))
 	{
 		auto *le = new QLineEdit(initialValue.toString());
+		le->setMinimumWidth(0);
+		le->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 		le->setPlaceholderText(QStringLiteral("Enum member..."));
 		connect(le, &QLineEdit::editingFinished, this, [this, le, onChanged]() {
 			if (!m_model)
@@ -344,9 +457,11 @@ QWidget *DetailsPanel::createValueEditor(
 void DetailsPanel::rebuildUi()
 {
 	auto *content = new QWidget();
+	content->setMinimumWidth(0);
+	content->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
 	auto *root = new QVBoxLayout(content);
-	root->setContentsMargins(8, 8, 8, 8);
-	root->setSpacing(8);
+	root->setContentsMargins(6, 6, 6, 6);
+	root->setSpacing(6);
 
 	if (!m_model)
 	{
@@ -358,11 +473,14 @@ void DetailsPanel::rebuildUi()
 	{
 		root->addWidget(makeSectionHeader(QStringLiteral("Class Settings"), content));
 		auto *form = new QFormLayout();
-		form->setSpacing(6);
+		configureCompactForm(form);
 
 		auto *classEdit = new QLineEdit(m_model->document().className, content);
+		classEdit->setMinimumWidth(0);
 		auto *nsEdit = new QLineEdit(m_model->document().namespaceName, content);
+		nsEdit->setMinimumWidth(0);
 		auto *baseEdit = new QLineEdit(m_model->document().baseClass, content);
+		baseEdit->setMinimumWidth(0);
 
 		auto applyClass = [this, classEdit, nsEdit, baseEdit]() {
 			if (!m_model)
@@ -392,11 +510,13 @@ void DetailsPanel::rebuildUi()
 
 		root->addWidget(makeSectionHeader(QStringLiteral("Variable Details"), content));
 		auto *form = new QFormLayout();
-		form->setSpacing(6);
+		configureCompactForm(form);
 
 		Core::VariableDecl copy = *varDecl;
 		auto *nameEdit = new QLineEdit(copy.name, content);
+		nameEdit->setMinimumWidth(0);
 		auto *typeCombo = new QComboBox(content);
+		configureCompactCombo(typeCombo);
 		int selIdx = 0;
 		for (const Core::TypeDescriptor *td : m_model->types().allTypes())
 		{
@@ -411,7 +531,9 @@ void DetailsPanel::rebuildUi()
 		auto *showCb = new QCheckBox(content);
 		showCb->setChecked(copy.showInEditor);
 		auto *groupEdit = new QLineEdit(copy.category, content);
+		groupEdit->setMinimumWidth(0);
 		auto *tipEdit = new QLineEdit(copy.tooltip, content);
+		tipEdit->setMinimumWidth(0);
 
 		const QString varId = copy.id;
 		auto commitVar = [this, varId, nameEdit, typeCombo, showCb, groupEdit, tipEdit](const QJsonValue *newDefault) {
@@ -471,11 +593,13 @@ void DetailsPanel::rebuildUi()
 
 		root->addWidget(makeSectionHeader(QStringLiteral("Function Details"), content));
 		auto *form = new QFormLayout();
-		form->setSpacing(6);
+		configureCompactForm(form);
 
 		const QString graphId = fg->id;
 		auto *nameEdit = new QLineEdit(fg->name, content);
+		nameEdit->setMinimumWidth(0);
 		auto *accessCombo = new QComboBox(content);
+		configureCompactCombo(accessCombo);
 		accessCombo->addItems({QStringLiteral("private"), QStringLiteral("public"), QStringLiteral("protected")});
 		accessCombo->setCurrentText(fg->accessModifier.isEmpty() ? QStringLiteral("private") : fg->accessModifier);
 
@@ -509,13 +633,17 @@ void DetailsPanel::rebuildUi()
 		auto addParamSection = [&](const QString &title, bool isOutput, const std::vector<Core::FunctionParam> &params) {
 			auto *hdrRow = new QHBoxLayout();
 			hdrRow->setContentsMargins(0, 4, 0, 0);
+			hdrRow->setSpacing(4);
 			hdrRow->addWidget(makeSectionHeader(title, content), 1);
-			auto *addParamBtn = new QPushButton(QStringLiteral("+"), content);
-			addParamBtn->setFixedSize(22, 20);
+			auto *addParamBtn = makeIconToolButton(
+				QStringLiteral("+"),
+				isOutput ? QStringLiteral("Add Output Parameter") : QStringLiteral("Add Input Parameter"),
+				20,
+				content);
 			hdrRow->addWidget(addParamBtn);
 			root->addLayout(hdrRow);
 
-			connect(addParamBtn, &QPushButton::clicked, this, [this, graphId, isOutput]() {
+			connect(addParamBtn, &QToolButton::clicked, this, [this, graphId, isOutput]() {
 				if (!m_model)
 					return;
 				const Core::FunctionGraph *cur = m_model->document().findGraph(graphId);
@@ -542,14 +670,16 @@ void DetailsPanel::rebuildUi()
 				const Core::FunctionParam &p = params[i];
 				const QString paramId = p.id;
 				auto *rowWidget = new QWidget(content);
+				rowWidget->setMinimumWidth(0);
 				auto *rowLayout = new QHBoxLayout(rowWidget);
 				rowLayout->setContentsMargins(0, 0, 0, 0);
 				rowLayout->setSpacing(4);
 
 				auto *pNameEdit = new QLineEdit(p.name, rowWidget);
-				pNameEdit->setMinimumWidth(72);
+				pNameEdit->setMinimumWidth(48);
 
 				auto *pTypeCombo = new QComboBox(rowWidget);
+				configureCompactCombo(pTypeCombo);
 				int selIdx = 0;
 				for (const Core::TypeDescriptor *td : m_model->types().allTypes())
 				{
@@ -561,8 +691,11 @@ void DetailsPanel::rebuildUi()
 				}
 				pTypeCombo->setCurrentIndex(selIdx);
 
-				auto *delBtn = new QPushButton(QStringLiteral("x"), rowWidget);
-				delBtn->setFixedSize(20, 20);
+				auto *delBtn = makeIconToolButton(
+					QStringLiteral("x"),
+					QStringLiteral("Remove Parameter"),
+					20,
+					rowWidget);
 
 				auto commitParam = [this, graphId, isOutput, paramId, pNameEdit, pTypeCombo]() {
 					if (!m_model)
@@ -589,7 +722,7 @@ void DetailsPanel::rebuildUi()
 
 				connect(pNameEdit, &QLineEdit::editingFinished, this, commitParam);
 				connect(pTypeCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [commitParam](int) { commitParam(); });
-				connect(delBtn, &QPushButton::clicked, this, [this, graphId, isOutput, paramId]() {
+				connect(delBtn, &QToolButton::clicked, this, [this, graphId, isOutput, paramId]() {
 					if (!m_model)
 						return;
 					const Core::FunctionGraph *cur = m_model->document().findGraph(graphId);
@@ -629,31 +762,72 @@ void DetailsPanel::rebuildUi()
 		const Core::CommentBox copy = *box;
 		root->addWidget(makeSectionHeader(QStringLiteral("Comment Box"), content));
 		auto *form = new QFormLayout();
-		form->setSpacing(6);
+		configureCompactForm(form);
 
 		auto *titleEdit = new QLineEdit(copy.title, content);
+		titleEdit->setMinimumWidth(0);
+
 		auto *colorEdit = new QLineEdit(copy.colorHex, content);
-		auto *wSpin = new QDoubleSpinBox(content);
+		colorEdit->setMinimumWidth(0);
+		colorEdit->setMaximumWidth(96);
+		colorEdit->setPlaceholderText(QStringLiteral("#52555C"));
+
+		auto *sizeRow = new QWidget(content);
+		sizeRow->setMinimumWidth(0);
+		sizeRow->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+		auto *sizeLayout = new QHBoxLayout(sizeRow);
+		sizeLayout->setContentsMargins(0, 0, 0, 0);
+		sizeLayout->setSpacing(4);
+
+		auto *wLbl = new QLabel(QStringLiteral("W"), sizeRow);
+		wLbl->setProperty("lgRole", QStringLiteral("muted"));
+		auto *wSpin = new QDoubleSpinBox(sizeRow);
 		wSpin->setRange(160.0, 4000.0);
 		wSpin->setDecimals(0);
 		wSpin->setSingleStep(20.0);
+		wSpin->setButtonSymbols(QAbstractSpinBox::NoButtons);
+		wSpin->setMinimumWidth(44);
+		wSpin->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 		wSpin->setValue(copy.size.width());
 
-		auto *hSpin = new QDoubleSpinBox(content);
+		auto *hLbl = new QLabel(QStringLiteral("H"), sizeRow);
+		hLbl->setProperty("lgRole", QStringLiteral("muted"));
+		auto *hSpin = new QDoubleSpinBox(sizeRow);
 		hSpin->setRange(100.0, 4000.0);
 		hSpin->setDecimals(0);
 		hSpin->setSingleStep(20.0);
+		hSpin->setButtonSymbols(QAbstractSpinBox::NoButtons);
+		hSpin->setMinimumWidth(44);
+		hSpin->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 		hSpin->setValue(copy.size.height());
 
-		auto commitBox = [this, cid = copy.id, titleEdit, colorEdit, wSpin, hSpin]() {
+		sizeLayout->addWidget(wLbl);
+		sizeLayout->addWidget(wSpin, 1);
+		sizeLayout->addWidget(hLbl);
+		sizeLayout->addWidget(hSpin, 1);
+
+		auto swatches = std::make_shared<std::vector<ColorSwatchButton *>>();
+		auto syncSwatches = [swatches](const QString &hex) {
+			const QColor target(hex);
+			for (ColorSwatchButton *sw : *swatches)
+			{
+				const bool match = target.isValid() &&
+					QColor(sw->toolTip()).rgb() == target.rgb();
+				sw->setChecked(match);
+			}
+		};
+
+		auto commitBox = [this, cid = copy.id, titleEdit, colorEdit, wSpin, hSpin, syncSwatches]() {
 			if (!m_model)
 				return;
 			const Core::CommentBox *cur = m_model->findCommentBox(cid);
 			if (!cur)
 				return;
-			const QString col = QColor(colorEdit->text().trimmed()).isValid()
-				? colorEdit->text().trimmed()
+			const QString trimmedHex = colorEdit->text().trimmed();
+			const QString col = QColor(trimmedHex).isValid()
+				? trimmedHex
 				: cur->colorHex;
+			syncSwatches(col);
 			m_updatingFromUi = true;
 			m_model->updateCommentBox(
 				cid,
@@ -670,31 +844,36 @@ void DetailsPanel::rebuildUi()
 		connect(hSpin, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [commitBox](double) { commitBox(); });
 
 		auto *swatchRow = new QWidget(content);
+		swatchRow->setMinimumWidth(0);
 		auto *swatchLayout = new QHBoxLayout(swatchRow);
 		swatchLayout->setContentsMargins(0, 0, 0, 0);
-		swatchLayout->setSpacing(4);
-		for (const char *hex : {"#3B4A62", "#2B527A", "#2D6B58", "#4C6B32", "#7D5B24", "#6E3556"})
+		swatchLayout->setSpacing(3);
+		for (const char *hex : {"#52555C", "#47809D", "#487556", "#687042", "#8C6838", "#854848"})
 		{
 			const QString hexStr = QString::fromLatin1(hex);
-			auto *btn = new QPushButton(swatchRow);
-			btn->setFixedSize(22, 18);
+			auto *btn = new ColorSwatchButton(QColor(hexStr), swatchRow);
 			btn->setToolTip(hexStr);
-			btn->setStyleSheet(QStringLiteral("QPushButton { background: %1; border: 1px solid #6b7688; border-radius: 3px; }").arg(hexStr));
-			connect(btn, &QPushButton::clicked, this, [colorEdit, hexStr, commitBox]() {
+			swatches->push_back(btn);
+			connect(btn, &QAbstractButton::clicked, this, [colorEdit, hexStr, swatches, btn, commitBox]() {
+				for (ColorSwatchButton *other : *swatches)
+					other->setChecked(other == btn);
 				colorEdit->setText(hexStr);
 				commitBox();
 			});
 			swatchLayout->addWidget(btn);
 		}
 		swatchLayout->addStretch(1);
+		syncSwatches(copy.colorHex);
 
 		form->addRow(QStringLiteral("Title"), titleEdit);
-		form->addRow(QStringLiteral("Presets"), swatchRow);
-		form->addRow(QStringLiteral("Color Hex"), colorEdit);
-		form->addRow(QStringLiteral("Width"), wSpin);
-		form->addRow(QStringLiteral("Height"), hSpin);
+		form->addRow(QStringLiteral("Color"), swatchRow);
+		form->addRow(QStringLiteral("Hex"), colorEdit);
+		form->addRow(QStringLiteral("Size"), sizeRow);
 		root->addLayout(form);
 
+		auto *footerRow = new QHBoxLayout();
+		footerRow->setContentsMargins(0, 2, 0, 0);
+		footerRow->addStretch(1);
 		auto *delBtn = new QPushButton(QStringLiteral("Delete Comment"), content);
 		connect(delBtn, &QPushButton::clicked, this, [this, cid = copy.id]() {
 			if (!m_model)
@@ -702,7 +881,8 @@ void DetailsPanel::rebuildUi()
 			m_model->removeCommentBox(cid);
 			inspectClassSettings();
 		});
-		root->addWidget(delBtn);
+		footerRow->addWidget(delBtn);
+		root->addLayout(footerRow);
 	}
 	else if (m_mode == Mode::Node)
 	{
@@ -719,27 +899,28 @@ void DetailsPanel::rebuildUi()
 		if (desc)
 		{
 			auto *catLbl = new QLabel(desc->category, content);
-			catLbl->setStyleSheet(QStringLiteral("QLabel { color: #8c96a8; font-size: 10px; }"));
+			catLbl->setProperty("lgRole", QStringLiteral("muted"));
+			catLbl->setWordWrap(true);
 			root->addWidget(catLbl);
 
 			if (!desc->tooltip.isEmpty())
 			{
 				auto *tipLbl = new QLabel(desc->tooltip, content);
 				tipLbl->setWordWrap(true);
-				tipLbl->setStyleSheet(QStringLiteral("QLabel { color: #b5bfd1; font-size: 11px; }"));
 				root->addWidget(tipLbl);
 			}
 		}
 
 		// Editable node properties
 		auto *propForm = new QFormLayout();
-		propForm->setSpacing(6);
+		configureCompactForm(propForm);
 		bool hasProps = false;
 
 		if (node->descriptorId == QStringLiteral("core.var.get") ||
 			node->descriptorId == QStringLiteral("core.var.set"))
 		{
 			auto *varCombo = new QComboBox(content);
+			configureCompactCombo(varCombo);
 			const QString curVarId = node->properties.value(QStringLiteral("variableId")).toString();
 			int selIdx = -1;
 			for (const Core::VariableDecl &v : m_model->document().variables)
@@ -766,6 +947,7 @@ void DetailsPanel::rebuildUi()
 			node->descriptorId == QStringLiteral("core.logic.compare_int"))
 		{
 			auto *opCombo = new QComboBox(content);
+			configureCompactCombo(opCombo);
 			opCombo->addItems({QStringLiteral("=="), QStringLiteral("!="), QStringLiteral("<"), QStringLiteral("<="), QStringLiteral(">"), QStringLiteral(">=")});
 			const QString defOp = desc ? desc->defaultProperties.value(QStringLiteral("op")).toString(QStringLiteral(">")) : QStringLiteral(">");
 			opCombo->setCurrentText(node->properties.value(QStringLiteral("op")).toString(defOp));
@@ -783,7 +965,9 @@ void DetailsPanel::rebuildUi()
 		if (node->descriptorId == QStringLiteral("core.event.custom"))
 		{
 			auto *methodEdit = new QLineEdit(node->properties.value(QStringLiteral("methodName")).toString(QStringLiteral("OnCustomEvent")), content);
+			methodEdit->setMinimumWidth(0);
 			auto *paramsEdit = new QLineEdit(node->properties.value(QStringLiteral("params")).toString(), content);
+			paramsEdit->setMinimumWidth(0);
 			connect(methodEdit, &QLineEdit::editingFinished, this, [this, methodEdit]() {
 				if (!m_model)
 					return;
@@ -809,7 +993,7 @@ void DetailsPanel::rebuildUi()
 		// Unconnected Data Input pin editors
 		const auto inPins = m_model->resolvedPins(m_nodeId, QtNodes::PortType::In);
 		auto *pinForm = new QFormLayout();
-		pinForm->setSpacing(6);
+		configureCompactForm(pinForm);
 		int editablePins = 0;
 
 		for (size_t i = 0; i < inPins.size(); ++i)

@@ -17,7 +17,7 @@ namespace LogicGraph::Editor
 
 namespace
 {
-constexpr double kHeaderHeight = 28.0;
+constexpr double kHeaderHeight = 24.0;
 constexpr double kResizeGripSize = 18.0;
 constexpr double kMinWidth = 160.0;
 constexpr double kMinHeight = 100.0;
@@ -47,7 +47,7 @@ void CommentBoxGraphicsItem::syncFromModel()
 	m_title = box->title.isEmpty() ? QStringLiteral("Comment") : box->title;
 	m_size = QSizeF(std::max(kMinWidth, box->size.width()), std::max(kMinHeight, box->size.height()));
 	const QColor c(box->colorHex);
-	m_color = c.isValid() ? c : QColor(59, 74, 98);
+	m_color = c.isValid() ? c : QColor(82, 85, 92);
 	setPos(box->position);
 	update();
 }
@@ -83,7 +83,7 @@ void CommentBoxGraphicsItem::paint(QPainter *painter, const QStyleOptionGraphics
 {
 	const QRectF bounds = boundingRect();
 	const QRectF hdr = headerRect();
-	constexpr double kRadius = 6.0;
+	constexpr double kRadius = 3.0;
 
 	painter->save();
 	painter->setRenderHint(QPainter::Antialiasing, true);
@@ -92,35 +92,38 @@ void CommentBoxGraphicsItem::paint(QPainter *painter, const QStyleOptionGraphics
 	boxPath.addRoundedRect(bounds, kRadius, kRadius);
 
 	QColor bodyFill = m_color;
-	bodyFill.setAlpha(46);
+	bodyFill.setAlpha(38);
 	QColor hdrFill = m_color;
-	hdrFill.setAlpha(185);
+	hdrFill.setAlpha(175);
 
 	painter->save();
 	painter->setClipPath(boxPath);
 	painter->fillRect(bounds, bodyFill);
 	painter->fillRect(hdr, hdrFill);
+	painter->setPen(QPen(QColor(28, 29, 31, 140), 1.0));
+	painter->drawLine(QPointF(0.0, hdr.bottom()), QPointF(m_size.width(), hdr.bottom()));
 	painter->restore();
 
 	const bool sel = isSelected();
-	QColor borderColor = sel ? QColor(92, 180, 255) : m_color.lighter(130);
-	borderColor.setAlpha(sel ? 235 : 165);
-	painter->setPen(QPen(borderColor, sel ? 2.0 : 1.2));
+	QColor borderColor = sel ? QColor(240, 155, 44, 235) : m_color.lighter(120);
+	if (!sel)
+		borderColor.setAlpha(150);
+	painter->setPen(QPen(borderColor, sel ? 1.8 : 1.0));
 	painter->setBrush(Qt::NoBrush);
 	painter->drawRoundedRect(bounds, kRadius, kRadius);
 
 	QFont f = painter->font();
 	f.setBold(true);
-	f.setPointSizeF(std::max(10.0, f.pointSizeF() + 0.5));
+	f.setPointSizeF(std::max(9.5, f.pointSizeF()));
 	painter->setFont(f);
-	painter->setPen(QColor(244, 247, 252));
+	painter->setPen(QColor(236, 238, 239));
 	painter->drawText(
-		hdr.adjusted(10.0, 0.0, -10.0, 0.0),
+		hdr.adjusted(8.0, 0.0, -8.0, 0.0),
 		Qt::AlignVCenter | Qt::AlignLeft,
 		m_title);
 
 	// Bottom-right resize grip indicator
-	QColor gripColor(220, 228, 240, sel ? 190 : 110);
+	QColor gripColor(200, 203, 208, sel ? 185 : 105);
 	painter->setPen(QPen(gripColor, 1.4));
 	const double r = m_size.width();
 	const double b = m_size.height();

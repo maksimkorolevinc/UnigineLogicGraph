@@ -7,7 +7,7 @@
 #include <QMimeData>
 #include <QPainter>
 #include <QPixmap>
-#include <QPushButton>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 namespace LogicGraph::Editor
@@ -97,22 +97,31 @@ MyBlueprintPanel::MyBlueprintPanel(BlueprintGraphModel *model, QWidget *parent)
 	// --- Functions section ---
 	auto *funcRow = new QHBoxLayout();
 	funcRow->setContentsMargins(0, 0, 0, 0);
-	funcRow->setSpacing(4);
+	funcRow->setSpacing(3);
 
 	auto *funcTitle = new QLabel(QStringLiteral("Functions"), this);
-	funcTitle->setStyleSheet(QStringLiteral("QLabel { font-weight: 600; color: #dbe2ef; }"));
+	funcTitle->setProperty("lgRole", QStringLiteral("panelHeader"));
 
-	auto *classBtn = new QPushButton(QStringLiteral("Class"), this);
+	auto *classBtn = new QToolButton(this);
+	classBtn->setText(QStringLiteral("Class"));
 	classBtn->setToolTip(QStringLiteral("Edit Blueprint Class Settings"));
-	classBtn->setFixedHeight(22);
+	classBtn->setAutoRaise(true);
+	classBtn->setProperty("lgCompact", true);
+	classBtn->setFixedHeight(20);
 
-	auto *addFuncBtn = new QPushButton(QStringLiteral("+"), this);
+	auto *addFuncBtn = new QToolButton(this);
+	addFuncBtn->setText(QStringLiteral("+"));
 	addFuncBtn->setToolTip(QStringLiteral("Add Blueprint Function"));
-	addFuncBtn->setFixedSize(24, 22);
+	addFuncBtn->setAutoRaise(true);
+	addFuncBtn->setProperty("lgIconBtn", true);
+	addFuncBtn->setFixedSize(20, 20);
 
-	auto *delFuncBtn = new QPushButton(QStringLiteral("-"), this);
+	auto *delFuncBtn = new QToolButton(this);
+	delFuncBtn->setText(QStringLiteral("-"));
 	delFuncBtn->setToolTip(QStringLiteral("Remove Selected Function"));
-	delFuncBtn->setFixedSize(24, 22);
+	delFuncBtn->setAutoRaise(true);
+	delFuncBtn->setProperty("lgIconBtn", true);
+	delFuncBtn->setFixedSize(20, 20);
 
 	funcRow->addWidget(funcTitle, 1);
 	funcRow->addWidget(classBtn);
@@ -125,18 +134,24 @@ MyBlueprintPanel::MyBlueprintPanel(BlueprintGraphModel *model, QWidget *parent)
 	// --- Variables section ---
 	auto *topRow = new QHBoxLayout();
 	topRow->setContentsMargins(0, 0, 0, 0);
-	topRow->setSpacing(4);
+	topRow->setSpacing(3);
 
 	auto *title = new QLabel(QStringLiteral("Variables"), this);
-	title->setStyleSheet(QStringLiteral("QLabel { font-weight: 600; color: #dbe2ef; }"));
+	title->setProperty("lgRole", QStringLiteral("panelHeader"));
 
-	auto *addBtn = new QPushButton(QStringLiteral("+"), this);
+	auto *addBtn = new QToolButton(this);
+	addBtn->setText(QStringLiteral("+"));
 	addBtn->setToolTip(QStringLiteral("Add Variable"));
-	addBtn->setFixedSize(24, 22);
+	addBtn->setAutoRaise(true);
+	addBtn->setProperty("lgIconBtn", true);
+	addBtn->setFixedSize(20, 20);
 
-	auto *delBtn = new QPushButton(QStringLiteral("-"), this);
+	auto *delBtn = new QToolButton(this);
+	delBtn->setText(QStringLiteral("-"));
 	delBtn->setToolTip(QStringLiteral("Remove Selected Variable"));
-	delBtn->setFixedSize(24, 22);
+	delBtn->setAutoRaise(true);
+	delBtn->setProperty("lgIconBtn", true);
+	delBtn->setFixedSize(20, 20);
 
 	topRow->addWidget(title, 1);
 	topRow->addWidget(addBtn);
@@ -144,7 +159,7 @@ MyBlueprintPanel::MyBlueprintPanel(BlueprintGraphModel *model, QWidget *parent)
 
 	m_list = new DraggableVariableList(this);
 	auto *hint = new QLabel(QStringLiteral("Drag or double-click onto canvas / tab"), this);
-	hint->setStyleSheet(QStringLiteral("QLabel { color: #848e9f; font-size: 10px; }"));
+	hint->setProperty("lgRole", QStringLiteral("muted"));
 
 	root->addLayout(funcRow);
 	root->addWidget(m_funcList);
@@ -152,18 +167,18 @@ MyBlueprintPanel::MyBlueprintPanel(BlueprintGraphModel *model, QWidget *parent)
 	root->addWidget(m_list, 1);
 	root->addWidget(hint);
 
-	connect(classBtn, &QPushButton::clicked, this, [this]() {
+	connect(classBtn, &QToolButton::clicked, this, [this]() {
 		m_funcList->clearSelection();
 		m_list->clearSelection();
 		Q_EMIT classSettingsRequested();
 	});
-	connect(addFuncBtn, &QPushButton::clicked, this, &MyBlueprintPanel::onAddFunction);
-	connect(delFuncBtn, &QPushButton::clicked, this, &MyBlueprintPanel::onRemoveSelectedFunction);
+	connect(addFuncBtn, &QToolButton::clicked, this, &MyBlueprintPanel::onAddFunction);
+	connect(delFuncBtn, &QToolButton::clicked, this, &MyBlueprintPanel::onRemoveSelectedFunction);
 	connect(m_funcList, &QListWidget::itemSelectionChanged, this, &MyBlueprintPanel::onFunctionSelectionChanged);
 	connect(m_funcList, &QListWidget::itemDoubleClicked, this, &MyBlueprintPanel::onFunctionItemDoubleClicked);
 
-	connect(addBtn, &QPushButton::clicked, this, &MyBlueprintPanel::onAddVariable);
-	connect(delBtn, &QPushButton::clicked, this, &MyBlueprintPanel::onRemoveSelectedVariable);
+	connect(addBtn, &QToolButton::clicked, this, &MyBlueprintPanel::onAddVariable);
+	connect(delBtn, &QToolButton::clicked, this, &MyBlueprintPanel::onRemoveSelectedVariable);
 	connect(m_list, &QListWidget::itemSelectionChanged, this, &MyBlueprintPanel::onSelectionChanged);
 	connect(m_list, &QListWidget::itemDoubleClicked, this, &MyBlueprintPanel::onItemDoubleClicked);
 
@@ -190,8 +205,8 @@ void MyBlueprintPanel::refresh()
 		for (const Core::FunctionGraph &fg : m_model->document().graphs)
 		{
 			const QColor dotColor = fg.isEventGraph
-				? QColor(208, 72, 72)
-				: (fg.isPure ? QColor(45, 168, 128) : QColor(72, 134, 210));
+				? QColor(184, 76, 76)
+				: (fg.isPure ? QColor(75, 143, 122) : QColor(71, 128, 157));
 			QString label = fg.name;
 			if (!fg.isEventGraph && fg.isPure)
 				label += QStringLiteral("  [Pure]");

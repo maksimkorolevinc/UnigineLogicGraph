@@ -3,6 +3,7 @@
 #include <QtNodes/Definitions>
 
 #include <QJsonValue>
+#include <QSize>
 #include <QString>
 #include <QWidget>
 
@@ -21,6 +22,9 @@ class DetailsPanel final : public QWidget
 
 public:
 	explicit DetailsPanel(BlueprintGraphModel *model, QWidget *parent = nullptr);
+
+	QSize sizeHint() const override;
+	QSize minimumSizeHint() const override;
 
 public Q_SLOTS:
 	void inspectNode(QtNodes::NodeId nodeId);

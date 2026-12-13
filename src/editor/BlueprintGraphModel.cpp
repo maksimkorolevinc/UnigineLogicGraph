@@ -536,14 +536,14 @@ QColor BlueprintGraphModel::nodeHeaderColor(QtNodes::NodeId nodeId) const
 {
 	const Core::NodeInstance *node = activeGraph().findNode(toCoreId(nodeId));
 	if (!node)
-		return QColor(54, 59, 70);
+		return QColor(86, 88, 92);
 
 	if (node->descriptorId == QStringLiteral("core.func.call"))
 	{
 		const QString ref = node->properties.value(QStringLiteral("graphId")).toString();
 		if (const Core::FunctionGraph *target = m_doc.findGraph(ref); target && target->isPure)
-			return QColor(45, 107, 88);
-		return QColor(43, 82, 122);
+			return QColor(59, 117, 102);
+		return QColor(63, 111, 138);
 	}
 
 	const Core::NodeDescriptor *desc = m_catalog.findNode(node->descriptorId);
@@ -553,7 +553,7 @@ QColor BlueprintGraphModel::nodeHeaderColor(QtNodes::NodeId nodeId) const
 		if (c.isValid())
 			return c;
 	}
-	return QColor(54, 59, 70);
+	return QColor(86, 88, 92);
 }
 
 QVariant BlueprintGraphModel::nodeData(QtNodes::NodeId nodeId, QtNodes::NodeRole role) const
@@ -581,9 +581,9 @@ QVariant BlueprintGraphModel::nodeData(QtNodes::NodeId nodeId, QtNodes::NodeRole
 		QtNodes::NodeStyle style = QtNodes::StyleCollection::nodeStyle();
 		const QColor hdr = nodeHeaderColor(nodeId);
 		style.GradientColor0 = hdr;
-		style.GradientColor1 = QColor(36, 40, 48);
-		style.GradientColor2 = QColor(32, 35, 42);
-		style.GradientColor3 = QColor(28, 31, 37);
+		style.GradientColor1 = QColor(52, 53, 56);
+		style.GradientColor2 = QColor(48, 49, 52);
+		style.GradientColor3 = QColor(44, 45, 48);
 		style.NormalBoundaryColor = hdr.lighter(135);
 		return style.toJson().toVariantMap();
 	}

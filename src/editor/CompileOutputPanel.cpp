@@ -20,9 +20,7 @@ CompileOutputPanel::CompileOutputPanel(QWidget *parent)
 	layout->setSpacing(2);
 
 	m_list = new QListWidget(this);
-	m_list->setMaximumHeight(96);
-	m_list->setStyleSheet(QStringLiteral(
-		"QListWidget { background: #191c22; color: #cfd6e3; border: 1px solid #2b303a; font-size: 11px; }"));
+	m_list->setMinimumHeight(48);
 	layout->addWidget(m_list);
 
 	connect(m_list, &QListWidget::itemDoubleClicked, this, &CompileOutputPanel::onItemActivated);
@@ -38,7 +36,7 @@ void CompileOutputPanel::setCompileResult(const Codegen::CompileResult &result, 
 			? QStringLiteral("[OK] Compiled %1").arg(result.fileName)
 			: QStringLiteral("[OK] Compiled %1 -> %2").arg(result.fileName, writtenPath);
 		auto *item = new QListWidgetItem(msg, m_list);
-		item->setForeground(QColor(112, 214, 138));
+		item->setForeground(QColor(147, 215, 59));
 	}
 	else
 	{
@@ -47,22 +45,22 @@ void CompileOutputPanel::setCompileResult(const Codegen::CompileResult &result, 
 				.arg(result.fileName)
 				.arg(result.diagnostics.size()),
 			m_list);
-		hdr->setForeground(QColor(238, 102, 102));
+		hdr->setForeground(QColor(255, 108, 108));
 	}
 
 	for (const Codegen::CompileDiagnostic &d : result.diagnostics)
 	{
 		QString prefix;
-		QColor color(180, 190, 206);
+		QColor color(194, 197, 204);
 		if (d.severity == Codegen::DiagnosticSeverity::Error)
 		{
 			prefix = QStringLiteral("[Error]");
-			color = QColor(242, 106, 106);
+			color = QColor(255, 108, 108);
 		}
 		else if (d.severity == Codegen::DiagnosticSeverity::Warning)
 		{
 			prefix = QStringLiteral("[Warning]");
-			color = QColor(242, 188, 76);
+			color = QColor(235, 186, 68);
 		}
 		else
 		{
@@ -86,7 +84,7 @@ void CompileOutputPanel::setCompileResult(const Codegen::CompileResult &result, 
 void CompileOutputPanel::appendStatusMessage(const QString &message, bool isError)
 {
 	auto *item = new QListWidgetItem(message, m_list);
-	item->setForeground(isError ? QColor(238, 102, 102) : QColor(124, 206, 238));
+	item->setForeground(isError ? QColor(255, 108, 108) : QColor(136, 192, 216));
 	m_list->scrollToBottom();
 }
 

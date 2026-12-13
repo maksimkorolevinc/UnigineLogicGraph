@@ -56,8 +56,8 @@ void drawExecArrow(QPainter *painter, const QPointF &center, double scale, bool 
 		 << QPointF(center.x() - hw, center.y() + hh);
 
 	painter->save();
-	painter->setPen(QPen(color, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-	painter->setBrush(filled ? QBrush(color) : QBrush(QColor(24, 27, 33)));
+	painter->setPen(QPen(color, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+	painter->setBrush(filled ? QBrush(color) : QBrush(QColor(38, 39, 41)));
 	painter->drawPolygon(poly);
 	painter->restore();
 }
@@ -66,8 +66,8 @@ void drawDataPinCircle(QPainter *painter, const QPointF &center, double scale, b
 {
 	const double r = 4.6 * scale;
 	painter->save();
-	painter->setPen(QPen(color, 1.6));
-	painter->setBrush(filled ? QBrush(color) : QBrush(QColor(24, 27, 33)));
+	painter->setPen(QPen(color, 1.5));
+	painter->setBrush(filled ? QBrush(color) : QBrush(QColor(38, 39, 41)));
 	painter->drawEllipse(center, r, r);
 	painter->restore();
 }
@@ -107,11 +107,11 @@ void BlueprintNodePainter::paint(QPainter *painter, QtNodes::NodeGraphicsObject 
 		painter->save();
 		painter->setRenderHint(QPainter::Antialiasing, true);
 
-		QColor bg(28, 32, 39, 238);
+		QColor bg(48, 49, 52, 245);
 		if (ngo.nodeState().hovered())
-			bg = bg.lighter(118);
-		const QColor border = ngo.isSelected() ? QColor(78, 168, 255) : pinColor;
-		const double borderW = ngo.isSelected() ? 2.2 : 1.5;
+			bg = bg.lighter(115);
+		const QColor border = ngo.isSelected() ? QColor(240, 155, 44) : QColor(86, 88, 92);
+		const double borderW = ngo.isSelected() ? 2.0 : 1.3;
 
 		painter->setPen(QPen(border, borderW));
 		painter->setBrush(bg);
@@ -142,7 +142,7 @@ void BlueprintNodePainter::paint(QPainter *painter, QtNodes::NodeGraphicsObject 
 	}
 
 	const QRectF boundary(0.0, 0.0, size.width(), size.height());
-	constexpr double kRadius = 6.0;
+	constexpr double kRadius = 3.0;
 
 	painter->save();
 	painter->setRenderHint(QPainter::Antialiasing, true);
@@ -150,38 +150,40 @@ void BlueprintNodePainter::paint(QPainter *painter, QtNodes::NodeGraphicsObject 
 	// Soft drop shadow
 	{
 		painter->setPen(Qt::NoPen);
-		QColor shadow(8, 10, 14, 95);
+		QColor shadow(0, 0, 0, 80);
 		painter->setBrush(shadow);
-		painter->drawRoundedRect(boundary.translated(3.0, 4.0).adjusted(-2.0, -2.0, 2.0, 2.0), kRadius + 2.0, kRadius + 2.0);
+		painter->drawRoundedRect(boundary.translated(1.5, 2.5).adjusted(-1.0, -1.0, 1.0, 1.0), kRadius + 1.0, kRadius + 1.0);
 	}
 
 	// Card body
 	QPainterPath cardPath;
 	cardPath.addRoundedRect(boundary, kRadius, kRadius);
 
-	const QColor headerColor = bpModel ? bpModel->nodeHeaderColor(nodeId) : QColor(54, 59, 70);
+	const QColor headerColor = bpModel ? bpModel->nodeHeaderColor(nodeId) : QColor(86, 88, 92);
 	const QRectF capRect = geometry.captionRect(nodeId);
-	const double headerHeight = std::max(24.0, capRect.height() + 13.0);
+	const double headerHeight = std::max(22.0, capRect.height() + 10.0);
 
 	painter->save();
 	painter->setClipPath(cardPath);
-	painter->fillRect(boundary, QColor(31, 35, 43, 242));
+	painter->fillRect(boundary, QColor(48, 49, 52, 246));
 
-	QLinearGradient headerGrad(0.0, 0.0, size.width(), headerHeight);
+	QLinearGradient headerGrad(0.0, 0.0, 0.0, headerHeight);
 	headerGrad.setColorAt(0.0, headerColor);
-	headerGrad.setColorAt(1.0, headerColor.darker(145));
+	headerGrad.setColorAt(1.0, headerColor.darker(118));
 	painter->fillRect(QRectF(0.0, 0.0, size.width(), headerHeight), headerGrad);
 
-	// Subtle divider line beneath header
-	painter->setPen(QPen(QColor(255, 255, 255, 28), 1.0));
+	// Subtle top specular hairline + crisp divider beneath header
+	painter->setPen(QPen(QColor(255, 255, 255, 22), 1.0));
+	painter->drawLine(QPointF(0.0, 0.5), QPointF(size.width(), 0.5));
+	painter->setPen(QPen(QColor(28, 29, 31), 1.0));
 	painter->drawLine(QPointF(0.0, headerHeight), QPointF(size.width(), headerHeight));
 	painter->restore();
 
 	// Border reflecting selection, hover, and validation diagnostics
-	QColor borderColor = ngo.isSelected() ? QColor(78, 168, 255) : QColor(68, 76, 92);
-	double borderWidth = ngo.isSelected() ? 2.2 : (ngo.nodeState().hovered() ? 1.9 : 1.2);
+	QColor borderColor = ngo.isSelected() ? QColor(240, 155, 44) : QColor(28, 29, 31);
+	double borderWidth = ngo.isSelected() ? 2.0 : (ngo.nodeState().hovered() ? 1.5 : 1.2);
 	if (ngo.nodeState().hovered() && !ngo.isSelected())
-		borderColor = headerColor.lighter(155);
+		borderColor = QColor(132, 136, 142);
 
 	const QVariant valVar = model.nodeData(nodeId, QtNodes::NodeRole::ValidationState);
 	QtNodes::NodeValidationState valState;
@@ -190,13 +192,13 @@ void BlueprintNodePainter::paint(QPainter *painter, QtNodes::NodeGraphicsObject 
 
 	if (valState._state == QtNodes::NodeValidationState::State::Error)
 	{
-		borderColor = QColor(232, 76, 76);
-		borderWidth = 2.2;
+		borderColor = QColor(235, 86, 86);
+		borderWidth = 2.0;
 	}
 	else if (valState._state == QtNodes::NodeValidationState::State::Warning)
 	{
-		borderColor = QColor(242, 184, 58);
-		borderWidth = 2.0;
+		borderColor = QColor(235, 178, 56);
+		borderWidth = 1.8;
 	}
 
 	painter->setPen(QPen(borderColor, borderWidth));
@@ -281,16 +283,16 @@ void BlueprintNodePainter::paint(QPainter *painter, QtNodes::NodeGraphicsObject 
 					{
 						const QString mainPart = portCap.left(parenIdx);
 						const QString valuePart = portCap.mid(parenIdx);
-						painter->setPen(QColor(218, 224, 236));
+						painter->setPen(QColor(218, 220, 224));
 						painter->drawText(tp, mainPart);
 						const double adv = QFontMetricsF(painter->font()).horizontalAdvance(mainPart);
-						painter->setPen(QColor(138, 166, 204));
+						painter->setPen(QColor(142, 146, 153));
 						painter->drawText(QPointF(tp.x() + adv, tp.y()), valuePart);
 						continue;
 					}
 				}
 
-				painter->setPen(connected ? QColor(238, 242, 248) : QColor(196, 204, 218));
+				painter->setPen(connected ? QColor(232, 234, 237) : QColor(190, 193, 198));
 				painter->drawText(tp, portCap);
 			}
 		}
@@ -364,11 +366,11 @@ void BlueprintConnectionPainter::paint(QPainter *painter, QtNodes::ConnectionGra
 							.value<QtNodes::NodeDataType>();
 
 	const bool isExec = (outType.id == QStringLiteral("core.exec"));
-	const double baseWidth = isExec ? 3.2 : 2.4;
+	const double baseWidth = isExec ? 2.8 : 2.1;
 
 	if (state.hovered() || cgo.isSelected())
 	{
-		const QColor halo = cgo.isSelected() ? QColor(255, 196, 76, 165) : QColor(162, 224, 255, 130);
+		const QColor halo = cgo.isSelected() ? QColor(240, 155, 44, 145) : QColor(196, 218, 232, 105);
 		painter->setPen(QPen(halo, baseWidth * 2.2, Qt::SolidLine, Qt::RoundCap));
 		painter->setBrush(Qt::NoBrush);
 		painter->drawPath(cubic);
@@ -407,7 +409,7 @@ void BlueprintConnectionPainter::paint(QPainter *painter, QtNodes::ConnectionGra
 				<< QPointF(mid.x() + 5.0, mid.y())
 				<< QPointF(mid.x(), mid.y() + 5.0)
 				<< QPointF(mid.x() - 5.0, mid.y());
-		painter->setPen(QPen(QColor(22, 24, 29), 1.3));
+		painter->setPen(QPen(QColor(28, 29, 31), 1.3));
 		painter->setBrush(inColor);
 		painter->drawPolygon(diamond);
 	}

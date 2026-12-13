@@ -38,6 +38,7 @@
 #include <QTextStream>
 #include <QTimer>
 #include <QToolBar>
+#include <QToolButton>
 #include <QUndoStack>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -135,7 +136,7 @@ Core::BlueprintDocument buildDemoBlueprintDocument()
 		QStringLiteral("Frame Movement"),
 		QPointF(-470.0, -10.0),
 		QSizeF(1080.0, 480.0),
-		QStringLiteral("#2B527A")
+		QStringLiteral("#47809D")
 	});
 
 	// Pure helper function tab showcasing Phase 2 Blueprint Functions
@@ -193,23 +194,21 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 
 	// Left sidebar: Variables (top) + Node Palette & Project C# (bottom)
 	auto *leftSplitter = new QSplitter(Qt::Vertical, this);
-	leftSplitter->setHandleWidth(2);
+	leftSplitter->setHandleWidth(1);
 	leftSplitter->addWidget(m_myBlueprint);
 	leftSplitter->addWidget(m_palette);
 	leftSplitter->setSizes({210, 480});
 	m_leftSidebar = leftSplitter;
+	m_leftSidebar->setMinimumWidth(200);
 
 	// Center column: Graph Tabs + Graph View + Compile Output log
 	m_graphTabs = new QTabBar(this);
+	m_graphTabs->setObjectName(QStringLiteral("LogicGraphTabs"));
 	m_graphTabs->setExpanding(false);
 	m_graphTabs->setDrawBase(false);
-	m_graphTabs->setStyleSheet(QStringLiteral(
-		"QTabBar { background: #1c2026; border-bottom: 1px solid #2b303a; }"
-		"QTabBar::tab { background: #232831; color: #aab4c4; padding: 5px 14px; border-right: 1px solid #2b303a; font-size: 11px; }"
-		"QTabBar::tab:selected { background: #2d3442; color: #f2f6ff; font-weight: 600; border-bottom: 2px solid #4ea8ff; }"));
 
 	auto *centerSplitter = new QSplitter(Qt::Vertical, this);
-	centerSplitter->setHandleWidth(2);
+	centerSplitter->setHandleWidth(1);
 	centerSplitter->addWidget(m_view);
 	centerSplitter->addWidget(m_compileOutput);
 	centerSplitter->setStretchFactor(0, 1);
@@ -224,17 +223,21 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	centerLayout->addWidget(centerSplitter, 1);
 
 	// Main horizontal layout: Left Sidebar | Graph Canvas | Details Inspector
+	m_detailsPanel->setMinimumWidth(220);
 	auto *mainSplitter = new QSplitter(Qt::Horizontal, this);
-	mainSplitter->setHandleWidth(2);
+	mainSplitter->setHandleWidth(1);
 	mainSplitter->addWidget(m_leftSidebar);
 	mainSplitter->addWidget(centerContainer);
 	mainSplitter->addWidget(m_detailsPanel);
+	mainSplitter->setCollapsible(0, false);
+	mainSplitter->setCollapsible(2, false);
 	mainSplitter->setStretchFactor(0, 0);
 	mainSplitter->setStretchFactor(1, 1);
 	mainSplitter->setStretchFactor(2, 0);
-	mainSplitter->setSizes({250, 820, 270});
+	mainSplitter->setSizes({240, 1000, 260});
 
 	auto *toolbar = new QToolBar(this);
+	toolbar->setObjectName(QStringLiteral("LogicGraphToolBar"));
 	toolbar->setMovable(false);
 
 	QAction *leftToggle = toolbar->addAction(QStringLiteral("Palette"));
@@ -264,9 +267,8 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	toolbar->addSeparator();
 
 	QAction *compileAct = toolbar->addAction(QStringLiteral("Compile"), this, &LogicGraphWindow::onCompileBlueprint);
-	QFont compileFont = compileAct->font();
-	compileFont.setBold(true);
-	compileAct->setFont(compileFont);
+	if (QWidget *compileBtn = toolbar->widgetForAction(compileAct))
+		compileBtn->setObjectName(QStringLiteral("LogicGraphCompileButton"));
 	toolbar->addAction(QStringLiteral("Index Project C#"), this, &LogicGraphWindow::onIndexProjectCSharp);
 	toolbar->addAction(QStringLiteral("Reload Catalogs"), this, &LogicGraphWindow::onReloadCatalogs);
 
@@ -275,33 +277,47 @@ LogicGraphWindow::LogicGraphWindow(QWidget *parent)
 	statusBar->setObjectName(QStringLiteral("LogicGraphStatusBar"));
 	auto *statusLayout = new QHBoxLayout(statusBar);
 	statusLayout->setContentsMargins(8, 3, 8, 3);
-	statusLayout->setSpacing(6);
+	statusLayout->setSpacing(4);
 
 	m_statusLabel = new QLabel(statusBar);
-	m_statusLabel->setStyleSheet(QStringLiteral("QLabel { color: #9aa4b4; font-size: 11px; }"));
+	m_statusLabel->setProperty("lgRole", QStringLiteral("status"));
 
-	auto *zoomOutBtn = new QPushButton(QStringLiteral("-"), statusBar);
-	auto *zoomResetBtn = new QPushButton(QStringLiteral("100%"), statusBar);
-	auto *zoomInBtn = new QPushButton(QStringLiteral("+"), statusBar);
-	auto *zoomFitBtn = new QPushButton(QStringLiteral("Fit"), statusBar);
+	auto *zoomOutBtn = new QToolButton(statusBar);
+	zoomOutBtn->setText(QStringLiteral("-"));
+	zoomOutBtn->setAutoRaise(true);
+	zoomOutBtn->setProperty("lgIconBtn", true);
+	zoomOutBtn->setFixedSize(20, 20);
 
-	zoomOutBtn->setFixedSize(24, 20);
+	auto *zoomResetBtn = new QToolButton(statusBar);
+	zoomResetBtn->setText(QStringLiteral("100%"));
+	zoomResetBtn->setAutoRaise(true);
+	zoomResetBtn->setProperty("lgCompact", true);
 	zoomResetBtn->setFixedHeight(20);
-	zoomInBtn->setFixedSize(24, 20);
+
+	auto *zoomInBtn = new QToolButton(statusBar);
+	zoomInBtn->setText(QStringLiteral("+"));
+	zoomInBtn->setAutoRaise(true);
+	zoomInBtn->setProperty("lgIconBtn", true);
+	zoomInBtn->setFixedSize(20, 20);
+
+	auto *zoomFitBtn = new QToolButton(statusBar);
+	zoomFitBtn->setText(QStringLiteral("Fit"));
+	zoomFitBtn->setAutoRaise(true);
+	zoomFitBtn->setProperty("lgCompact", true);
 	zoomFitBtn->setFixedHeight(20);
 
 	m_zoomLabel = new QLabel(QStringLiteral("100%"), statusBar);
 	m_zoomLabel->setFixedWidth(44);
 	m_zoomLabel->setAlignment(Qt::AlignCenter);
-	m_zoomLabel->setStyleSheet(QStringLiteral("QLabel { color: #cdd5e2; font-size: 11px; font-weight: 600; }"));
+	m_zoomLabel->setProperty("lgRole", QStringLiteral("zoom"));
 
-	connect(zoomOutBtn, &QPushButton::clicked, m_view, &QtNodes::GraphicsView::scaleDown);
-	connect(zoomInBtn, &QPushButton::clicked, m_view, &QtNodes::GraphicsView::scaleUp);
-	connect(zoomResetBtn, &QPushButton::clicked, this, [this]() {
+	connect(zoomOutBtn, &QToolButton::clicked, m_view, &QtNodes::GraphicsView::scaleDown);
+	connect(zoomInBtn, &QToolButton::clicked, m_view, &QtNodes::GraphicsView::scaleUp);
+	connect(zoomResetBtn, &QToolButton::clicked, this, [this]() {
 		if (m_view)
 			m_view->setupScale(1.0);
 	});
-	connect(zoomFitBtn, &QPushButton::clicked, this, &LogicGraphWindow::onFitView);
+	connect(zoomFitBtn, &QToolButton::clicked, this, &LogicGraphWindow::onFitView);
 	connect(m_view, &QtNodes::GraphicsView::scaleChanged, this, &LogicGraphWindow::updateZoomLabel);
 
 	statusLayout->addWidget(m_statusLabel, 1);
@@ -907,7 +923,7 @@ void LogicGraphWindow::onAddCommentBox()
 		QStringLiteral("Comment"),
 		boxRect.topLeft(),
 		boxRect.size(),
-		QStringLiteral("#3B4A62"));
+		QStringLiteral("#52555C"));
 	m_scene->selectCommentBox(cid);
 	m_detailsPanel->inspectCommentBox(cid);
 }

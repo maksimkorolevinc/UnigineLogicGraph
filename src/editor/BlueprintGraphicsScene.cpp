@@ -248,7 +248,9 @@ QMenu *BlueprintGraphicsScene::buildActionMenu(
 	layout->setSpacing(6);
 
 	auto *headerLabel = new QLabel(headerText, container);
-	headerLabel->setStyleSheet(QStringLiteral("QLabel { color: #8fa4c4; font-size: 11px; font-weight: 600; }"));
+	QFont hdrFont = headerLabel->font();
+	hdrFont.setBold(true);
+	headerLabel->setFont(hdrFont);
 
 	auto *searchBox = new QLineEdit(container);
 	searchBox->setPlaceholderText(QStringLiteral("Search Blueprint actions..."));
@@ -260,7 +262,7 @@ QMenu *BlueprintGraphicsScene::buildActionMenu(
 	tree->setUniformRowHeights(true);
 
 	auto *hintLabel = new QLabel(container);
-	hintLabel->setStyleSheet(QStringLiteral("QLabel { color: #7f8a9d; font-size: 10px; }"));
+	hintLabel->setStyleSheet(QStringLiteral("QLabel { color: #9a9da3; font-size: 10px; }"));
 
 	layout->addWidget(headerLabel);
 	layout->addWidget(searchBox);
@@ -338,7 +340,7 @@ QMenu *BlueprintGraphicsScene::buildActionMenu(
 				QTreeWidgetItem *group = getOrCreateGroup(QStringLiteral("Variables"));
 				auto *leaf = group ? new QTreeWidgetItem(group) : new QTreeWidgetItem(tree);
 				leaf->setText(0, title);
-				leaf->setIcon(0, makeDotIcon(QColor(46, 178, 128)));
+				leaf->setIcon(0, makeDotIcon(QColor(75, 143, 143)));
 				leaf->setData(0, kRoleDescriptorId, descId);
 				leaf->setData(0, kRoleVariableId, v.id);
 				if (!firstLeaf)
@@ -421,7 +423,7 @@ QMenu *BlueprintGraphicsScene::buildActionMenu(
 			QTreeWidgetItem *group = getOrCreateGroup(QStringLiteral("Functions"));
 			auto *leaf = group ? new QTreeWidgetItem(group) : new QTreeWidgetItem(tree);
 			leaf->setText(0, title);
-			leaf->setIcon(0, makeDotIcon(fg.isPure ? QColor(45, 168, 128) : QColor(72, 134, 210)));
+			leaf->setIcon(0, makeDotIcon(fg.isPure ? QColor(75, 143, 122) : QColor(71, 128, 157)));
 			leaf->setData(0, kRoleDescriptorId, QStringLiteral("core.func.call"));
 			leaf->setData(0, kRoleGraphId, fg.id);
 			if (!firstLeaf)
@@ -455,7 +457,7 @@ QMenu *BlueprintGraphicsScene::buildActionMenu(
 				QTreeWidgetItem *group = getOrCreateGroup(QStringLiteral("Functions"));
 				auto *leaf = group ? new QTreeWidgetItem(group) : new QTreeWidgetItem(tree);
 				leaf->setText(0, retTitle);
-				leaf->setIcon(0, makeDotIcon(QColor(94, 60, 139)));
+				leaf->setIcon(0, makeDotIcon(QColor(118, 92, 154)));
 				leaf->setData(0, kRoleDescriptorId, QStringLiteral("core.func.return"));
 				if (!firstLeaf)
 					firstLeaf = leaf;

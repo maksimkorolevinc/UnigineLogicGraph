@@ -6,15 +6,15 @@ namespace LogicGraph::Core
 namespace
 {
 
-const QString kColorEvent = QStringLiteral("#8E2B32");
-const QString kColorFlow = QStringLiteral("#4A5168");
-const QString kColorVar = QStringLiteral("#2D6B58");
-const QString kColorMath = QStringLiteral("#2B527A");
-const QString kColorVector = QStringLiteral("#296678");
-const QString kColorLogic = QStringLiteral("#623B7D");
-const QString kColorString = QStringLiteral("#733D66");
-const QString kColorUnigine = QStringLiteral("#7D5124");
-const QString kColorDebug = QStringLiteral("#2C5C66");
+const QString kColorEvent = QStringLiteral("#8C3E3E");
+const QString kColorFlow = QStringLiteral("#56585C");
+const QString kColorVar = QStringLiteral("#3B7575");
+const QString kColorMath = QStringLiteral("#447544");
+const QString kColorVector = QStringLiteral("#3F6A78");
+const QString kColorLogic = QStringLiteral("#4A4D8A");
+const QString kColorString = QStringLiteral("#754D74");
+const QString kColorUnigine = QStringLiteral("#8A6036");
+const QString kColorDebug = QStringLiteral("#2C626B");
 
 NodeDescriptor makeEmitterNode(
 	QString id,
@@ -836,7 +836,7 @@ void registerUnigineNodes(NodeCatalog &catalog)
 
 void registerFunctionNodes(NodeCatalog &catalog)
 {
-	const QString kColorFuncHeader = QStringLiteral("#5E3C8B");
+	const QString kColorFuncHeader = QStringLiteral("#6C528A");
 
 	catalog.registerNode(makeEmitterNode(
 		QStringLiteral("core.func.entry"),
