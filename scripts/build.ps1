@@ -1,4 +1,4 @@
-param(
+﻿param(
 	[ValidateSet("Release", "Debug", "RelWithDebInfo")]
 	[string]$Config = "Release",
 	[string]$QtDir = "",
@@ -11,85 +11,7 @@ $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $buildDir = Join-Path $repoRoot "build"
 
-function Resolve-QtPrefix {
-	param([string]$ExplicitDir)
-	if ($ExplicitDir) {
-		return $ExplicitDir
-	}
-	$candidates = @(
-		$env:QT_DIR,
-		"C:\Qt\6.5.3\msvc2019_64",
-		"Z:\Qt\6.5.3\msvc2019_64"
-	)
-	foreach ($candidate in $candidates) {
-		if ($candidate -and (Test-Path (Join-Path $candidate "lib\cmake\Qt6\Qt6Config.cmake"))) {
-			return $candidate
-		}
-	}
-	return "C:\Qt\6.5.3\msvc2019_64"
-}
-
-function Resolve-UnigineSdk {
-	param([string]$ExplicitDir)
-	if ($ExplicitDir) {
-		return $ExplicitDir
-	}
-
-	$candidates = New-Object System.Collections.Generic.List[string]
-	if ($env:UNIGINE_SDK_DIR) {
-		$candidates.Add($env:UNIGINE_SDK_DIR)
-	}
-
-	if ($env:APPDATA) {
-		$browserJsonPath = Join-Path $env:APPDATA "unigine\browser.json"
-		try {
-			if (Test-Path $browserJsonPath) {
-				$browserCfg = Get-Content -Raw -Encoding UTF8 $browserJsonPath | ConvertFrom-Json
-				if ($browserCfg.sdk -and $browserCfg.sdk.installed) {
-					$defaultKey = $browserCfg.sdk.default
-					if ($defaultKey -and $browserCfg.sdk.installed.PSObject.Properties[$defaultKey]) {
-						$candidates.Add([string]$browserCfg.sdk.installed.$defaultKey)
-					}
-					foreach ($prop in $browserCfg.sdk.installed.PSObject.Properties) {
-						$candidates.Add([string]$prop.Value)
-					}
-				}
-			}
-		} catch {
-			Write-Warning "Failed to read '${browserJsonPath}': $($_.Exception.Message)"
-		}
-	}
-
-	if ($env:LOCALAPPDATA) {
-		$localSdksDir = Join-Path $env:LOCALAPPDATA "unigine\browser\sdks"
-		$candidates.Add((Join-Path $localSdksDir "community_windows_2.22_bin"))
-		if (Test-Path $localSdksDir) {
-			Get-ChildItem $localSdksDir -Directory -Filter "community_windows_2.22*_bin" -ErrorAction SilentlyContinue |
-				Sort-Object Name -Descending |
-				ForEach-Object { $candidates.Add($_.FullName) }
-		}
-	}
-
-	foreach ($candidate in $candidates) {
-		if ($candidate -and (Test-Path (Join-Path $candidate "include\editor\UniginePlugin.h"))) {
-			return $candidate
-		}
-	}
-
-	return (Join-Path $env:LOCALAPPDATA "unigine\browser\sdks\community_windows_2.22_bin")
-}
-
-function Find-VisualStudioInstall {
-	$vsWhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
-	if (-not (Test-Path $vsWhere)) {
-		return $null
-	}
-	$vsPath = & $vsWhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>$null
-	if ($LASTEXITCODE -eq 0 -and $vsPath) {
-		return ($vsPath | Select-Object -First 1).Trim()
-	}
-	return $null
-}
+. (Join-Path $PSScriptRoot "_common.ps1")
 
 function Import-CmdBatchEnvironment {
 	param([string]$BatchFile)
@@ -119,48 +41,32 @@ function Import-CmdBatchEnvironment {
 	}
 }
 
-$QtDir = Resolve-QtPrefix -ExplicitDir $QtDir
+$QtDir = Resolve-QtPrefix -RepoRoot $repoRoot -ExplicitDir $QtDir
 $UnigineSdkDir = Resolve-UnigineSdk -ExplicitDir $UnigineSdkDir
+$PortableMsvcDir = Clean-UserPathInput $PortableMsvcDir
 
-# Add Python user Scripts (where pip-installed cmake/ninja live) to PATH if present
-if ($env:APPDATA) {
-	$pyUserScripts = Join-Path $env:APPDATA "Python\Python313\Scripts"
-	if (Test-Path $pyUserScripts) {
-		$env:PATH = "$pyUserScripts;$env:PATH"
-	}
-}
-
-# Discover Visual Studio / Build Tools bundled CMake, Ninja, and vcvars64.bat
-$vsInstallPath = Find-VisualStudioInstall
-if ($vsInstallPath) {
-	$vsCmakeBin = Join-Path $vsInstallPath "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin"
-	$vsNinjaDir = Join-Path $vsInstallPath "Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja"
-	if ((-not (Get-Command cmake -ErrorAction SilentlyContinue)) -and (Test-Path (Join-Path $vsCmakeBin "cmake.exe"))) {
-		$env:PATH = "$vsCmakeBin;$env:PATH"
-	}
-	if ((-not (Get-Command ninja -ErrorAction SilentlyContinue)) -and (Test-Path (Join-Path $vsNinjaDir "ninja.exe"))) {
-		$env:PATH = "$vsNinjaDir;$env:PATH"
-	}
-}
+Add-CommonToolPaths
+Ensure-QtNodesSubmodule -RepoRoot $repoRoot | Out-Null
 
 if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) {
-	throw "CMake not found in PATH. Install CMake (e.g. 'pip install cmake' or 'winget install Kitware.CMake') or VS C++ CMake tools."
+	throw "CMake not found in PATH. Install CMake (e.g. 'winget install Kitware.CMake') or VS C++ CMake tools, or run install.bat."
 }
-if (-not (Test-Path $QtDir)) {
-	throw "Qt directory not found: '$QtDir'. Run .\scripts\setup_qt.ps1 first or pass -QtDir."
+if (-not (Test-QtPrefix $QtDir)) {
+	throw "Valid Qt 6.5.x MSVC prefix not found at '$QtDir' (missing lib\cmake\Qt6\Qt6Config.cmake). Run .\scripts\setup_qt.ps1 or .\install.bat, or pass -QtDir <path>\6.5.3\msvc2019_64."
 }
-if (-not (Test-Path (Join-Path $UnigineSdkDir "include\editor\UniginePlugin.h"))) {
-	throw "UNIGINE SDK Editor headers not found under '$UnigineSdkDir'. Pass -UnigineSdkDir."
+if (-not (Test-UnigineSdk $UnigineSdkDir)) {
+	throw "UNIGINE SDK Editor headers not found under '$UnigineSdkDir' (missing include\editor\UniginePlugin.h). Pass -UnigineSdkDir."
 }
 
 $doubleFlag = if ($FloatPrecision) { "OFF" } else { "ON" }
 
 # Configure MSVC toolchain if cl.exe is not already in PATH
+$vsInstallPath = Find-VisualStudioInstall
 if (-not (Get-Command cl.exe -ErrorAction SilentlyContinue)) {
 	$vcvars64 = if ($vsInstallPath) { Join-Path $vsInstallPath "VC\Auxiliary\Build\vcvars64.bat" } else { "" }
 	if ($vcvars64 -and (Test-Path $vcvars64)) {
 		Import-CmdBatchEnvironment -BatchFile $vcvars64
-	} elseif ($PortableMsvcDir -and (Test-Path (Join-Path $PortableMsvcDir "VC\Tools\MSVC"))) {
+	} elseif ($PortableMsvcDir -and (Test-SafePath (Join-PathSafe $PortableMsvcDir "VC\Tools\MSVC"))) {
 		$msvcRoot = (Get-ChildItem (Join-Path $PortableMsvcDir "VC\Tools\MSVC") -Directory | Sort-Object Name -Descending | Select-Object -First 1).FullName
 		$sdkRoot = Join-Path $PortableMsvcDir "Windows Kits\10"
 		$sdkVer = (Get-ChildItem (Join-Path $sdkRoot "Include") -Directory | Sort-Object Name -Descending | Select-Object -First 1).Name
@@ -172,6 +78,21 @@ if (-not (Get-Command cl.exe -ErrorAction SilentlyContinue)) {
 }
 
 $useNinja = ($null -ne (Get-Command cl.exe -ErrorAction SilentlyContinue)) -and ($null -ne (Get-Command ninja -ErrorAction SilentlyContinue))
+
+# Clear stale CMake cache if switching between Ninja and Visual Studio generators
+$cacheFile = Join-Path $buildDir "CMakeCache.txt"
+if (Test-Path $cacheFile) {
+	$genLine = Get-Content $cacheFile -ErrorAction SilentlyContinue | Where-Object { $_ -like "CMAKE_GENERATOR:INTERNAL=*" } | Select-Object -First 1
+	if ($genLine) {
+		$cachedGen = $genLine.Substring("CMAKE_GENERATOR:INTERNAL=".Length).Trim()
+		$cachedIsNinja = ($cachedGen -eq "Ninja")
+		if ($cachedIsNinja -ne $useNinja) {
+			Write-Host "CMake generator changed ($cachedGen -> $(if ($useNinja) { 'Ninja' } else { 'Visual Studio' })); resetting build cache..." -ForegroundColor Yellow
+			Remove-Item $cacheFile -Force -ErrorAction SilentlyContinue
+			Remove-Item (Join-Path $buildDir "CMakeFiles") -Recurse -Force -ErrorAction SilentlyContinue
+		}
+	}
+}
 
 Write-Host "Using Qt:          $QtDir" -ForegroundColor DarkGray
 Write-Host "Using UNIGINE SDK: $UnigineSdkDir" -ForegroundColor DarkGray
@@ -207,6 +128,15 @@ if (-not (Test-Path $outDir)) {
 	$outDir = Join-Path $buildDir "bin\plugins\Custom\LogicGraph"
 }
 
+$builtDlls = @(Get-ChildItem $outDir -Filter "*_editorplugin_*.dll" -ErrorAction SilentlyContinue)
+if ($FloatPrecision) {
+	$builtDlls = @($builtDlls | Where-Object { $_.Name -notlike "*_double_*" })
+} else {
+	$builtDlls = @($builtDlls | Where-Object { $_.Name -like "*_double_*" })
+}
+
 Write-Host ""
 Write-Host "Build succeeded! Plugin binaries:" -ForegroundColor Green
-Get-ChildItem $outDir -Filter "*.dll" | ForEach-Object { Write-Host "  $($_.FullName)" -ForegroundColor Yellow }
+foreach ($dll in $builtDlls) {
+	Write-Host "  $($dll.FullName)" -ForegroundColor Yellow
+}

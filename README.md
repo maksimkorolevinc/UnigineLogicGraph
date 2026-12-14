@@ -4,6 +4,50 @@
 
 ---
 
+## Быстрая установка (мастер настройки — рекомендуется)
+
+Подходит для **Проводника Windows**, **PowerShell**, **CMD** и **Git Bash** — запоминать флаги и пути вручную не нужно.
+
+1. Клонируйте репозиторий вместе с сабмодулем `QtNodes` (если забыли `--recursive`, мастер сам подтянет сабмодуль):
+   ```bash
+   git clone --recursive https://github.com/maksimkorolevinc/UnigineLogicGraph.git
+   cd UnigineLogicGraph
+   ```
+2. Запустите **`install.bat`** двойным кликом в Проводнике **или** из любого терминала:
+   - В **PowerShell / CMD**:
+     ```powershell
+     .\install.bat
+     ```
+   - В **Git Bash**:
+     ```bash
+     ./install.bat
+     ```
+
+**Что мастер сделает сам:**
+- Проверит и подтянет сабмодуль `third_party/nodeeditor`, проверит **MSVC C++**, **CMake** и **UNIGINE 2.22 SDK** (при нехватке предложит автоустановку через `winget` или попросит указать папку).
+- Найдёт **Qt 6.5.3 (`msvc2019_64`)** — или сам скачает нужную версию через `scripts/setup_qt.ps1`.
+- Покажет проекты UNIGINE из SDK Browser (или примет путь перетаскиванием папки) и **автоматически определит точность проекта** (`Double` или `Float` по `.csproj` / `launch_editor.bat`).
+- Соберёт плагин, при запуске с `-RunTests` прогонит юнит-тесты, проверит, не открыт ли сейчас UNIGINE Editor, и скопирует плагин, каталог нод и демо-графы в ваш проект.
+
+> [!TIP]
+> Полезные флаги мастера (работают из любого терминала):
+> - `.\install.bat -CheckOnly` — только проверить зависимости без сборки;
+> - `.\install.bat -RunTests` — собрать плагин и прогнать юнит-тесты;
+> - `.\install.bat -NonInteractive -ProjectDir C:\Path\To\YourProject` — тихая сборка и деплой без вопросов.
+
+---
+
+## Быстрый старт в UNIGINE Editor
+
+1. Откройте ваш проект в **UNIGINE 2.22 Editor** — вкладка **Logic Graph** появится автоматически (или через меню **Windows → Logic Graph**).
+2. Откройте один из готовых примеров в панели **Project** (`data/logic_graphs/*.ugraph`, например `sample_blueprint_mover.ugraph`) либо нажмите **`New Blueprint Asset...`**, чтобы создать новый `.ugraph` и класс компонента.
+3. Вытаскивайте пины нод на пустое место или жмите **ПКМ** на канвасе, чтобы добавлять ноды через контекстный поиск; создавайте переменные, функции и диспетчеры событий в левой панели **My Blueprint**.
+4. Нажмите **`Compile` (`F7` / `Ctrl+B`)**, чтобы сгенерировать нативный C#-класс и дождаться компиляции в редакторе.
+5. Выберите ноду на сцене и нажмите **`Attach to Selected`** — готовый C#-компонент прикрепится к объекту.
+6. *(По желанию)* Запустите **`Tools → Index Project C#`**, чтобы в каталоге нод появились ваши проектные C#-скрипты, или включите переключатель **`Debug`** рядом с `Compile`, поставьте брейкпоинт (**`F9`**) и запустите сцену для живой трассировки выполнения.
+
+---
+
 ## Возможности (Blueprint v2 + Phase 4)
 
 ### Интеграция с UNIGINE 2.22 Editor
@@ -58,10 +102,78 @@
 
 ---
 
+## Требования для сборки (Windows x64)
+
+1. **UNIGINE 2.22 SDK** (путь по умолчанию: `%LOCALAPPDATA%\unigine\browser\sdks\community_windows_2.22_bin`, либо передаётся через `-UnigineSdkDir`).
+2. **MSVC C++ (Visual Studio 2022 / Build Tools for Visual Studio 2022)** с компонентом *"Desktop development with C++"* (в комплекте уже идут **CMake** и **Ninja**).
+3. **CMake >= 3.21** *(если не установлен вместе с VS)*:
+   ```powershell
+   winget install Kitware.CMake
+   ```
+4. **Qt 6.5.3 (`win64_msvc2019_64`)** — версия должна строго совпадать с `Qt6*.dll` внутри UNIGINE Editor (мастер `install.bat` или `scripts/setup_qt.ps1` скачают её сами; для автоустановки понадобится **Python 3**):
+   ```powershell
+   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup_qt.ps1 -OutputDir C:\Qt
+   ```
+5. **.NET 8 SDK** *(опционально)* — только для пересборки `tools/UnigineApiIndexer` (для живой индексации C#-скриптов проекта; базовый каталог UNIGINE 2.22 работает и без него).
+
+---
+
+## Ручная сборка, тесты и установка (CLI)
+
+> [!IMPORTANT]
+> Скрипты в папке `scripts/*.ps1` написаны для **PowerShell**. Не запускайте `./scripts/*.ps1` напрямую в **Git Bash** — `bash` не понимает синтаксис PowerShell и сразу упадёт с `syntax error near unexpected token 'newline'`. Используйте либо `install.bat`, либо явный вызов `powershell.exe -NoProfile -ExecutionPolicy Bypass -File ...` (работает везде и обходит стандартный запрет Windows на выполнение локальных `.ps1`).
+
+### Double vs Float (важно!)
+- Если ваш проект открывается через **`Editor_double_x64.exe`** (в `.csproj` есть `UNIGINE_DOUBLE`, это стандарт UNIGINE 2.22) — собирайте **без `-FloatPrecision`**, должна получиться `CustomLogicGraph_editorplugin_double_x64.dll`.
+- Если проект использует **`Editor_x64.exe`** (float precision) — передавайте **`-FloatPrecision`**, должна получиться `CustomLogicGraph_editorplugin_x64.dll`.
+- Если пересобирали с другой точностью, `scripts/deploy.ps1 -Precision Auto` сам проверит `.csproj` / `launch_editor.bat` проекта и скопирует только нужную DLL (или подскажет, какую точность пересобрать).
+
+### Вариант A — команды для PowerShell
+```powershell
+# 1. Сборка (уберите -FloatPrecision, если у вас Double-проект)
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1 -Config Release -QtDir C:\Qt\6.5.3\msvc2019_64
+
+# 2. (Опционально) Сборка и запуск юнит-тестов
+cmake --build build --target LogicGraphCoreTests --parallel
+$env:PATH = "C:\Qt\6.5.3\msvc2019_64\bin;$env:PATH"
+.\build\bin\tests\LogicGraphCoreTests.exe --catalog .\catalogs\unigine_2.22_api.json
+
+# 3. Закройте UNIGINE Editor и установите плагин в проект
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\deploy.ps1 -ProjectDir C:\Path\To\YourUnigineProject
+```
+
+### Вариант B — те же команды прямо из Git Bash
+```bash
+# 1. Сборка (добавьте -FloatPrecision только если проект Float / Editor_x64.exe)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./scripts/build.ps1 -Config Release -QtDir C:/Qt/6.5.3/msvc2019_64
+
+# 2. (Опционально) Юнит-тесты
+cmake --build build --target LogicGraphCoreTests --parallel
+PATH="/c/Qt/6.5.3/msvc2019_64/bin:$PATH" ./build/bin/tests/LogicGraphCoreTests.exe --catalog ./catalogs/unigine_2.22_api.json
+
+# 3. Закройте UNIGINE Editor и установите плагин в проект
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./scripts/deploy.ps1 -ProjectDir C:/Path/To/YourUnigineProject
+```
+
+---
+
+## Частые проблемы (Troubleshooting)
+
+| Симптом | Причина и решение |
+| :--- | :--- |
+| `./scripts/build.ps1: line 1: syntax error near unexpected token 'newline'` / `param(` | Скрипт `.ps1` запущен внутри **Git Bash** вместо PowerShell. Запустите `./install.bat` или `powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./scripts/build.ps1 ...`. |
+| `running scripts is disabled on this system` | Политика безопасности Windows PowerShell по умолчанию блокирует `.ps1`. Используйте `install.bat` или добавляйте `-ExecutionPolicy Bypass`. |
+| Ошибка CMake про `third_party/nodeeditor` | Репозиторий клонирован без `--recursive`. Выполните `git submodule update --init --recursive` или просто запустите `install.bat`. |
+| Плагин не появляется в меню **Windows → Logic Graph** | Несовпадение точности (`Double` vs `Float`) или версии Qt (нужна строго **Qt 6.5.3 `msvc2019_64`**). Запустите `.\install.bat`, он автоматически определит точность проекта и проверит Qt. |
+| Ошибка копирования `.dll` при деплое | **UNIGINE Editor** ещё открыт и держит файл плагина. Закройте редактор и повторите `deploy.ps1` / `install.bat`. |
+
+---
+
 ## Структура репозитория
 
 ```text
 UnigineLogicGraph/
+├── install.bat                           # Точка входа для новичков (Explorer / CMD / PowerShell / Git Bash)
 ├── CMakeLists.txt
 ├── LICENSE
 ├── catalogs/
@@ -72,6 +184,8 @@ UnigineLogicGraph/
 │   ├── math_branch_demo.ugraph
 │   └── sample_blueprint_mover.ugraph
 ├── scripts/
+│   ├── _common.ps1                       # Общие хелперы поиска Qt, UNIGINE SDK, MSVC и точности проекта
+│   ├── install.ps1                       # Интерактивный мастер настройки, сборки, тестов и установки
 │   ├── setup_qt.ps1                      # Установка Qt 6.5.3 (msvc2019_64) через aqtinstall
 │   ├── build.ps1                         # Сборка Editor-плагина (.dll)
 │   └── deploy.ps1                        # Деплой плагина, каталога, примеров и индексатора в проект UNIGINE
@@ -110,48 +224,6 @@ UnigineLogicGraph/
 └── third_party/
     └── nodeeditor/                       # Submodule: paceholder/nodeeditor (QtNodes v3)
 ```
-
----
-
-## Требования для сборки (Windows x64)
-
-1. **UNIGINE 2.22 SDK** (путь по умолчанию: `%LOCALAPPDATA%\unigine\browser\sdks\community_windows_2.22_bin`, либо через `-UnigineSdkDir`).
-2. **MSVC C++ (Visual Studio 2022 / Build Tools for Visual Studio 2022)** с компонентом *"Desktop development with C++"*.
-3. **CMake >= 3.21**:
-   ```powershell
-   winget install Kitware.CMake
-   ```
-4. **Qt 6.5.3 (`win64_msvc2019_64`)** — версия должна строго совпадать с `Qt6*.dll` внутри UNIGINE Editor:
-   ```powershell
-   .\scripts\setup_qt.ps1 -OutputDir C:\Qt
-   ```
-5. **.NET 8 SDK** *(опционально)* — только для пересборки `tools/UnigineApiIndexer` (при деплое собирается автоматически, если исходник новее).
-
----
-
-## Сборка, тесты и установка в проект UNIGINE
-
-1. Клонируйте репозиторий вместе с сабмодулем `QtNodes`:
-   ```powershell
-   git clone --recursive https://github.com/maksimkorolevinc/UnigineLogicGraph.git
-   cd UnigineLogicGraph
-   ```
-2. Соберите плагин (`Release`, double precision для `Editor_double_x64.exe`):
-   ```powershell
-   .\scripts\build.ps1 -Config Release -QtDir C:\Qt\6.5.3\msvc2019_64
-   ```
-   Для float-проекта (`Editor_x64.exe`) передайте `-FloatPrecision`.
-3. Соберите и запустите юнит-тесты ядра и компилятора *(при необходимости из VS Developer PowerShell / `vcvars64`, с `Qt6Core.dll` в `PATH`)*:
-   ```powershell
-   cmake --build build --target LogicGraphCoreTests --parallel
-   .\build\bin\tests\LogicGraphCoreTests.exe --catalog .\catalogs\unigine_2.22_api.json
-   ```
-4. Закройте **UNIGINE Editor** (если открыт) и разверните плагин в ваш проект:
-   ```powershell
-   .\scripts\deploy.ps1 -ProjectDir C:\Path\To\YourUnigineProject
-   ```
-   Скрипт скопирует `CustomLogicGraph_editorplugin_double_x64.dll`, `catalogs/unigine_2.22_api.json`, `tools/UnigineApiIndexer` и примеры `.ugraph` в `<Project>\data\logic_graphs\`.
-5. Откройте проект в **UNIGINE Editor** — вкладка **Logic Graph** откроется автоматически (или через **Windows → Logic Graph**).
 
 ---
 
